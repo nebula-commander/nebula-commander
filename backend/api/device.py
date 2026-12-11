@@ -24,7 +24,7 @@ from ..models import Network, Node, EnrollmentCode, User
 from ..services import instance_identity
 from ..services.audit import get_client_ip, log_audit
 from ..services.config_generator import get_dns_client_config
-from ..api.dns import get_dnsmasq_config_for_node
+from ..api.dns import get_corefile_for_node, get_dnsmasq_config_for_node
 from ..services.cert_store import host_cert_path, host_key_path, read_cert_store_file
 from ..services.config_generator import client_supports_tun_dev, generate_config_for_node
 
@@ -372,6 +372,32 @@ async def device_move(session: AsyncSession = Depends(get_session)):
     if value is None:
         return Response(status_code=204)
     return PlainTextResponse(content=value)
+
+
+@router.get("/Corefile")
+async def device_corefile(
+    request: Request,
+    node_id: int = Depends(require_device_token),
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Return the CoreDNS Corefile for this lighthouse: the network's zone with per-client
+    views (each node resolves only names of nodes it can reach), plus upstream forwarding.
+    Lighthouses only. Use Authorization: Bearer <device_token>. Supports If-None-Match for 304.
+    """
+    result = await session.execute(select(Node).where(Node.id == node_id))
+    node = result.scalar_one_or_none()
+    if not node:
+        raise HTTPException(status_code=404, detail="Node not found")
+    body, etag = await get_corefile_for_node(session, node)
+    if_match = request.headers.get("If-None-Match")
+    if if_match and if_match.strip('"') == etag:
+        return PlainTextResponse(
+            status_code=status.HTTP_304_NOT_MODIFIED, content=""
+        )
+    response = PlainTextResponse(content=body)
+    response.headers["ETag"] = f'"{etag}"'
+    return response
 
 
 @router.get("/dnsmasq.conf")

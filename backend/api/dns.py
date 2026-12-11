@@ -1,6 +1,7 @@
 """DNS configuration API for per-network dnsmasq zones."""
 from typing import List, Optional
 import hashlib
+import ipaddress
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import PlainTextResponse
@@ -15,10 +16,12 @@ from ..models import (
     Network,
     NetworkDNSAlias,
     NetworkDNSConfig,
+    NetworkGroupFirewall,
     Node,
     User,
 )
 from ..services.audit import get_client_ip, log_audit
+from ..services.dns_views import DNSViewError, build_corefile, parse_upstream, valid_dns_name
 
 
 router = APIRouter(prefix="/api/networks/{network_id}/dns", tags=["dns"])
@@ -90,6 +93,26 @@ async def _require_owner(
     return db_user
 
 
+def _validate_dns_update(body: DNSConfigUpdate) -> None:
+    """These values end up in lighthouse DNS server configs and client resolver settings:
+    only a DNS name and IP addresses, so nothing can inject server directives."""
+    if body.domain is not None and str(body.domain).strip() and not valid_dns_name(str(body.domain)):
+        raise HTTPException(
+            status_code=400,
+            detail="Domain must be a DNS name: letters, digits, '-' and '_' in dot-separated labels",
+        )
+    for s in body.upstream_servers or []:
+        if (s or "").strip() and parse_upstream(s) is None:
+            raise HTTPException(status_code=400, detail=f"Upstream server {s!r} must be an IP address, optionally with a port")
+    for s in body.extra_dns_resolvers or []:
+        if not (s or "").strip():
+            continue
+        try:
+            ipaddress.ip_address(s.strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Extra DNS resolver {s!r} must be an IP address")
+
+
 @router.get("", response_model=DNSConfigResponse)
 async def get_dns_config(
     network_id: int,
@@ -139,6 +162,7 @@ async def upsert_dns_config(
         raise HTTPException(status_code=404, detail="Network not found")
 
     db_user = await _require_owner(user, network_id, session)
+    _validate_dns_update(body)
 
     cfg_result = await session.execute(
         select(NetworkDNSConfig).where(NetworkDNSConfig.network_id == network_id)
@@ -386,18 +410,16 @@ def _build_dnsmasq_config(
     return "\n".join(lines)
 
 
-async def get_dnsmasq_config_for_node(
+async def _lighthouse_dns_inputs(
     session: AsyncSession, node: Node
-) -> tuple[str, str]:
-    """
-    Build dnsmasq config for the node's network. Returns (body, etag).
-    Raises HTTPException if DNS not enabled for the network or node has no Nebula IP.
-    Used by both the network-scoped and device-scoped dnsmasq endpoints.
-    """
-    if not node.ip_address or not node.ip_address.strip():
+) -> tuple[NetworkDNSConfig, list[Node], list[NetworkDNSAlias]]:
+    """DNS config, nodes and aliases of a lighthouse's network, for building its DNS
+    server config. Only lighthouses get it: the config lists every name in the network,
+    and with views also who may see what."""
+    if not node.is_lighthouse:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Node has no Nebula IP yet; DNS config will be available after the node is assigned an IP",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only lighthouses serve DNS for the network",
         )
     network_id = node.network_id
     cfg_result = await session.execute(
@@ -411,11 +433,60 @@ async def get_dnsmasq_config_for_node(
     nodes_result = await session.execute(
         select(Node).where(Node.network_id == network_id)
     )
-    nodes = nodes_result.scalars().all()
+    nodes = list(nodes_result.scalars().all())
     aliases_result = await session.execute(
         select(NetworkDNSAlias).where(NetworkDNSAlias.network_id == network_id)
     )
-    aliases = aliases_result.scalars().all()
+    aliases = list(aliases_result.scalars().all())
+    return cfg, nodes, aliases
+
+
+async def get_corefile_for_node(session: AsyncSession, node: Node) -> tuple[str, str]:
+    """
+    CoreDNS Corefile with per-client views for this lighthouse (services/dns_views.py).
+    Returns (body, etag). Raises HTTPException if the node isn't a lighthouse, has no
+    Nebula IP, DNS is off, or the stored DNS config can't be rendered safely.
+    """
+    if not node.ip_address or not node.ip_address.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Node has no Nebula IP yet; DNS config will be available after the node is assigned an IP",
+        )
+    cfg, nodes, aliases = await _lighthouse_dns_inputs(session, node)
+    network = await session.get(Network, node.network_id)
+    fw_result = await session.execute(
+        select(NetworkGroupFirewall).where(NetworkGroupFirewall.network_id == node.network_id)
+    )
+    try:
+        body = build_corefile(
+            cfg.domain,
+            network,
+            nodes,
+            aliases,
+            list(fw_result.scalars().all()),
+            listen_ip=node.ip_address,
+            upstream_servers=cfg.upstream_servers or [],
+        )
+    except DNSViewError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    etag = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    return body, etag
+
+
+async def get_dnsmasq_config_for_node(
+    session: AsyncSession, node: Node
+) -> tuple[str, str]:
+    """
+    Build dnsmasq config for the node's network. Returns (body, etag).
+    Raises HTTPException if DNS not enabled for the network or node has no Nebula IP.
+    Used by both the network-scoped and device-scoped dnsmasq endpoints.
+    """
+    if not node.ip_address or not node.ip_address.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Node has no Nebula IP yet; DNS config will be available after the node is assigned an IP",
+        )
+    cfg, nodes, aliases = await _lighthouse_dns_inputs(session, node)
     body = _build_dnsmasq_config(
         cfg.domain,
         nodes,

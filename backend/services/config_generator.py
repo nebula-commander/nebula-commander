@@ -570,6 +570,7 @@ def build_config(
     mobile_dns: Optional[dict[str, list[str]]] = None,
     blocklist: Optional[list[str]] = None,
     per_network_tun_dev: bool = True,
+    serves_dns: bool = False,
 ) -> str:
     """
     Build Nebula YAML config for the given node.
@@ -582,6 +583,8 @@ def build_config(
     still within their validity period.
     per_network_tun_dev: False for ncclient before 0.8.0, which gets DEFAULT_TUN_DEV
     instead of the network's device (see TUN_DEV_CLIENT_FEATURE).
+    serves_dns: the network has DNS enabled, so a lighthouse must accept DNS queries
+    from every node even when its group's inbound rules are restrictive.
     """
     # Every peer with a (valid) public endpoint goes into static_host_map, not just
     # lighthouses and relays: a known address lets nodes reach each other directly
@@ -626,6 +629,13 @@ def build_config(
         "logging": _logging_section(node),
         "firewall": _firewall_section(network, node, group_firewalls, peer_nodes),
     }
+
+    if serves_dns and node.is_lighthouse and config["firewall"].get("inbound_action") == "drop":
+        # Every node may query any lighthouse: dns-client-config lists them all as resolvers.
+        config["firewall"]["inbound"] += [
+            {"port": 53, "proto": "udp", "host": "any"},
+            {"port": 53, "proto": "tcp", "host": "any"},
+        ]
 
     # Remove empty static_host_map so Nebula doesn't complain
     if not config["static_host_map"]:
@@ -678,9 +688,16 @@ async def generate_config_for_node(
     )
     group_firewalls = list(result.scalars().all())
 
+    dns_cfg = (
+        await session.execute(
+            select(NetworkDNSConfig).where(NetworkDNSConfig.network_id == network.id)
+        )
+    ).scalar_one_or_none()
+
     from .revocation import active_blocklist
 
     return build_config(
         node, network, peer_nodes, group_firewalls, inline_pki=inline_pki, mobile_dns=mobile_dns,
         blocklist=await active_blocklist(session, network.id), per_network_tun_dev=per_network_tun_dev,
+        serves_dns=bool(dns_cfg and dns_cfg.enabled),
     )

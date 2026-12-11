@@ -35,6 +35,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             "/api/device/certs": (20, 3600),  # infrequent cert downloads per device
             "/api/device/dns-client-config": (600, 3600),  # same as config, per device
             "/api/device/dnsmasq.conf": (600, 3600),  # dnsmasq config poll, per device
+            "/api/device/Corefile": (600, 3600),  # CoreDNS config poll, per device
             # Auth / login flows
             "/api/auth/dev-token": (10, 60),  # 10 requests per minute
             "/api/auth/login": (10, 60),  # 10 requests per minute
@@ -82,6 +83,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 "/api/device/certs",
                 "/api/device/dns-client-config",
                 "/api/device/dnsmasq.conf",
+                "/api/device/Corefile",
                 "/api/device/move-proof",
             ):
                 auth_header = (request.headers.get("authorization") or "").strip()

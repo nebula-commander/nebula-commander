@@ -1297,9 +1297,11 @@ export function Nodes() {
                         className="mt-1"
                       />
                       <Label htmlFor="create_node_android_dns" className="font-normal">
-                        Enable split-horizon DNS (full override - Android has no domain-scoping, so
-                        <strong> all</strong> device DNS routes through this network's lighthouse(s)
-                        while connected, and breaks entirely if they're unreachable). Off by default.
+                        Enable DNS for this network's domain (full override - Android has no
+                        domain-scoping, so <strong> all</strong> device DNS goes to this network's
+                        lighthouse(s) while connected; they forward other names to the network's
+                        upstream DNS servers, so set those on the DNS page. DNS fails while no
+                        lighthouse is reachable). Off by default.
                       </Label>
                     </div>
                   )}
@@ -1462,8 +1464,9 @@ export function Nodes() {
                       className="mt-1"
                     />
                     <Label htmlFor="mobile_panel_android_dns" className="font-normal">
-                      Enable split-horizon DNS (full override - all device DNS routes through this
-                      network's lighthouse(s) while connected). Off by default.
+                      Enable DNS for this network's domain (full override - all device DNS goes to
+                      this network's lighthouse(s) while connected, which forward other names to the
+                      network's upstream DNS servers). Off by default.
                     </Label>
                   </div>
                 )}

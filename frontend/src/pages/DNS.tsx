@@ -173,8 +173,13 @@ export function DNS() {
     <div>
       <h1 className="text-3xl font-bold mb-6">DNS</h1>
       <p className="text-gray-600 dark:text-gray-400 mb-4">
-        Configure per-network DNS zones served by dnsmasq on lighthouses. Each node
-        is exposed as <code>hostname.domain</code>, with optional aliases.
+        Configure per-network DNS zones served by lighthouses. Each node is exposed as{" "}
+        <code>hostname.domain</code>, with optional aliases. A node can only resolve the
+        names of nodes it may connect to (their group firewall rules allow it), plus
+        every lighthouse; any other name in the domain looks like it doesn't exist. This
+        hides names - the firewall is still what blocks traffic. Lighthouses serve these
+        per-node views when they run an up-to-date ncclient Docker image with{" "}
+        <code>SERVE_DNS</code> on; older images give every node every name.
       </p>
 
       <Card className="mb-6">
@@ -250,7 +255,10 @@ export function DNS() {
                   className="mt-1 block w-full max-w-md rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white dark:placeholder-gray-400"
                 />
                 <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                  Used for non-local queries. Leave empty to disable outside resolution — only this network's own mesh zone will resolve.
+                  IP addresses (optionally <code>ip:port</code>) that lighthouses forward every
+                  other query to. Needed for Android nodes with DNS enabled, which send all of
+                  their DNS to the lighthouses. Leave empty to disable outside resolution — only
+                  this network's own mesh zone will resolve.
                 </p>
               </div>
               <div className="mt-4">
@@ -268,7 +276,8 @@ export function DNS() {
                   e.g. an externally-reachable DNS server that's also authoritative for this
                   zone, or extra fallback redundancy. Used by both desktop split-horizon DNS and
                   mobile config downloads. (This is the opposite direction from "Upstream DNS
-                  servers" above, which is where non-local queries get forwarded.)
+                  servers" above, which is where non-local queries get forwarded.) Clients
+                  that use an extra resolver see whatever it serves, not the per-node views.
                 </p>
               </div>
             </div>

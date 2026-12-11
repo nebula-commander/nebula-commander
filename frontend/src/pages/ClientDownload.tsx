@@ -469,9 +469,11 @@ export function ClientDownload() {
             <p className="text-gray-700 dark:text-gray-300">
               <strong>Android</strong> has no domain-scoping capability in the OS - enabling DNS
               there is an explicit opt-in checkbox on the Create Node form, and it's a{" "}
-              <strong>full override</strong>: all device DNS routes through the network's
-              lighthouse(s) while connected, and breaks entirely if they're unreachable. Off by
-              default; only enable it if you understand that tradeoff.
+              <strong>full override</strong>: all device DNS goes to the network's lighthouse(s)
+              while connected. They answer the mesh domain and forward everything else to the
+              network's upstream DNS servers (set them on the DNS page, or only mesh names will
+              resolve). DNS fails while no lighthouse is reachable, and captive-portal Wi-Fi
+              login pages may not load until you disconnect. Off by default.
             </p>
           </Card>
         </Tabs.Item>
