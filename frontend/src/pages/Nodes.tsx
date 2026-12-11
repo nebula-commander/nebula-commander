@@ -43,8 +43,9 @@ const PUBLIC_ENDPOINT_HELP =
   "Lighthouses and relays need one.";
 
 const LISTEN_PORT_HELP =
-  "UDP port Nebula listens on. Give nodes behind the same NAT, or two networks on one host, " +
-  "different ports. 0 lets the OS pick (not for lighthouses or relays). " +
+  "UDP port Nebula listens on. New nodes use 0, which lets the OS pick a free port, so nodes " +
+  "behind the same NAT or two networks on one host don't clash. Lighthouses and relays (and " +
+  "nodes with a public endpoint) need a fixed port, 4242 by default. " +
   "A lighthouse or relay's public endpoint must point at this port, or at a forward to it.";
 
 const ADVERTISE_ADDRS_HELP =
@@ -1723,7 +1724,12 @@ export function Nodes() {
                                           id="dd_is_lighthouse"
                                           checked={deviceDetailsForm.is_lighthouse}
                                           onChange={(e) =>
-                                            setDeviceDetailsForm((f) => ({ ...f, is_lighthouse: e.target.checked }))
+                                            setDeviceDetailsForm((f) => ({
+                                              ...f,
+                                              is_lighthouse: e.target.checked,
+                                              // Port 0 (OS-chosen) isn't allowed on lighthouses and relays.
+                                              listen_port: e.target.checked && f.listen_port.trim() === "0" ? "4242" : f.listen_port,
+                                            }))
                                           }
                                           disabled={!deviceDetailsModal.isEditing || deviceDetailsForm.platform !== "desktop"}
                                         />
@@ -1734,7 +1740,11 @@ export function Nodes() {
                                           id="dd_is_relay"
                                           checked={deviceDetailsForm.is_relay}
                                           onChange={(e) =>
-                                            setDeviceDetailsForm((f) => ({ ...f, is_relay: e.target.checked }))
+                                            setDeviceDetailsForm((f) => ({
+                                              ...f,
+                                              is_relay: e.target.checked,
+                                              listen_port: e.target.checked && f.listen_port.trim() === "0" ? "4242" : f.listen_port,
+                                            }))
                                           }
                                           disabled={!deviceDetailsModal.isEditing || deviceDetailsForm.platform !== "desktop"}
                                         />

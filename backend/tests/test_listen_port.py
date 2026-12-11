@@ -15,7 +15,7 @@ from backend.api import nodes as nodes_api
 from backend.auth.oidc import UserInfo, require_user
 from backend.database import get_session
 from backend.models import Base, Network, NetworkPermission, Node, User
-from backend.services.config_generator import generate_config_for_node
+from backend.services.config_generator import generate_config_for_node, listen_port_for_new_node
 
 OWNER = UserInfo(sub="owner-sub", email="owner@example.com", system_role="user")
 
@@ -124,11 +124,46 @@ async def test_lighthouse_can_move_off_4242_but_not_to_0(api):
 
 
 @pytest.mark.asyncio
-async def test_a_port_0_node_cannot_become_a_relay(api):
+async def test_a_port_0_node_cannot_become_a_relay_on_port_0(api):
     await api.patch("/api/nodes/2", json={"listen_port": 0})
 
-    r = await api.patch("/api/nodes/2", json={"is_relay": True})
+    r = await api.patch("/api/nodes/2", json={"is_relay": True, "listen_port": 0})
 
     assert r.status_code == 400, r.text
     r = await api.get("/api/nodes/2")
     assert r.json()["is_relay"] is False
+
+
+@pytest.mark.parametrize("role", ["is_relay", "is_lighthouse"])
+@pytest.mark.asyncio
+async def test_a_port_0_node_that_becomes_a_lighthouse_or_relay_moves_to_4242(api, role):
+    await api.patch("/api/nodes/2", json={"listen_port": 0})
+
+    r = await api.patch("/api/nodes/2", json={role: True})
+
+    assert r.status_code == 200, r.text
+    assert await _stored(api) == 4242
+    assert await _config_port(api) == 4242
+
+
+@pytest.mark.asyncio
+async def test_a_chosen_port_survives_becoming_a_relay(api):
+    await api.patch("/api/nodes/2", json={"listen_port": 4300})
+
+    assert (await api.patch("/api/nodes/2", json={"is_relay": True})).status_code == 200
+    assert await _stored(api) == 4300
+
+
+@pytest.mark.parametrize(
+    "is_lighthouse, is_relay, public_endpoint, expected",
+    [
+        (False, False, None, 0),
+        (False, False, "", 0),
+        (False, False, "   ", 0),
+        (True, False, None, 4242),
+        (False, True, None, 4242),
+        (False, False, "203.0.113.7:4242", 4242),
+    ],
+)
+def test_new_nodes_get_port_0_unless_peers_need_a_fixed_port(is_lighthouse, is_relay, public_endpoint, expected):
+    assert listen_port_for_new_node(is_lighthouse, is_relay, public_endpoint) == expected

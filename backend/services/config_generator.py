@@ -20,6 +20,20 @@ DEFAULT_PKI_CA = "/etc/nebula/ca.crt"
 DEFAULT_PKI_CERT = "/etc/nebula/host.crt"
 DEFAULT_PKI_KEY = "/etc/nebula/host.key"
 DEFAULT_LISTEN_PORT = 4242
+
+
+def listen_port_for_new_node(
+    is_lighthouse: bool, is_relay: bool, public_endpoint: Optional[str] = None
+) -> int:
+    """Listen port stored on a node when it is created: 0 (the kernel picks one) for a
+    plain node, so several can share a NAT or a host without clashing. Lighthouses,
+    relays and nodes with a public endpoint are reached at a fixed port: 4242.
+    Nodes created before this existed have no stored port and stay on 4242."""
+    if is_lighthouse or is_relay or (public_endpoint or "").strip():
+        return DEFAULT_LISTEN_PORT
+    return 0
+
+
 # Every network's tun device before devices were per-network. Networks that predate
 # Network.tun_dev keep it (the column's SQL default backfills them), so upgrading the
 # server renames nothing on existing nodes. ncclient before 0.8.0 always gets it too:

@@ -64,7 +64,7 @@ lighthouse sees it connect from. This list should have what that doesn't cover.
   `advertise_addrs` is a list with one address per item.
 - IP addresses only. Nebula resolves a hostname here once at startup and does
   not start if the lookup fails.
-- Port `0` means the node's own listen port (4242 unless changed).
+- Port `0` means the node's own listen port, whichever port it is using.
 - Addresses inside the Nebula network, loopback, link-local, multicast,
   reserved (`240.0.0.0/4`, including the broadcast address `255.255.255.255`),
   IPv4-mapped IPv6 (use the plain IPv4 address instead), and `0.0.0.0` / `::`
@@ -77,9 +77,12 @@ lighthouse sees it connect from. This list should have what that doesn't cover.
 
 ## Listen port
 
-Every node listens on UDP 4242 unless you change it under Node details →
-**Listen port**. The value becomes the node's `listen.port`. Give nodes
-different ports when:
+New nodes use listen port `0`: the operating system picks a free UDP port each
+time Nebula starts, and peers learn it through the lighthouses. Lighthouses,
+relays and nodes created with a public endpoint use 4242, because peers reach
+them at a fixed port. Change it any time under Node details → **Listen port**;
+the value becomes the node's `listen.port`. Nodes created before this default
+existed keep 4242. Set a port yourself when:
 
 - Several nodes sit behind one NAT. With the same source port, the NAT can
   keep the port for only one of them and remaps the others unpredictably. With
@@ -90,9 +93,13 @@ different ports when:
 
 Rules:
 
-- `0` lets the operating system pick a free port at each start. Peers learn the
-  port through the lighthouses. Lighthouses and relays can't use `0`: peers
-  reach them at their public endpoint, which needs a fixed port.
+- `0` lets the operating system pick a free port at each start. It's the
+  default for new nodes, so nodes behind one NAT, or one host in several
+  networks, don't clash. Lighthouses and relays can't use `0`: peers reach them
+  at their public endpoint, which needs a fixed port. Making a node a
+  lighthouse or relay switches it from `0` to 4242 (the details panel does this
+  when you tick the box).
+- A node with a public endpoint or a port forward needs a fixed port as well.
 - Changing the port doesn't update the public endpoint. For a lighthouse or
   relay, the public endpoint must point at the new port, or at a port forward
   to it.

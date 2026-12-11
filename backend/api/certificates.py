@@ -16,7 +16,7 @@ from ..models import Network, Node, Certificate, User
 from ..services.audit import get_client_ip, log_audit
 from ..services.cert_store import read_cert_store_file
 from ..services.cert_manager import CertManager
-from ..services.config_generator import normalize_public_endpoint
+from ..services.config_generator import listen_port_for_new_node, normalize_public_endpoint
 from ..services.ip_allocator import IPAllocator
 from ..utils.names import validate_group_name, validate_node_name
 
@@ -175,6 +175,7 @@ async def sign_certificate(
             ip_address=ip,
             status="active",
             groups=[body.group] if (body.group and body.group.strip()) else [],
+            listen_port=listen_port_for_new_node(False, False),
         )
         session.add(node)
         await session.flush()
@@ -331,6 +332,9 @@ async def create_certificate(
         is_lighthouse=is_lighthouse,
         is_relay=body.is_relay if body.is_relay is not None else False,
         public_endpoint=public_endpoint,
+        listen_port=listen_port_for_new_node(
+            is_lighthouse, bool(body.is_relay), public_endpoint
+        ),
         lighthouse_options=body.lighthouse_options,
         punchy_options=body.punchy_options,
         platform=platform,

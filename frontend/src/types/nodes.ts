@@ -60,7 +60,8 @@ export interface Node {
   public_endpoint: string | null;
   /** More static_host_map addresses peers try after public_endpoint ("host:port"). */
   extra_endpoints: string[];
-  /** Nebula listen.port. 4242 unless changed; 0 = kernel-chosen (never on lighthouses/relays). */
+  /** Nebula listen.port. New plain nodes get 0 (kernel-chosen); lighthouses, relays and nodes
+   *  created before that default exist on 4242. 0 is never allowed on lighthouses/relays. */
   listen_port: number;
   /** Nebula lighthouse.advertise_addrs ("ip:port"). Not sent to lighthouses' own config. */
   advertise_addrs: string[];

@@ -529,6 +529,10 @@ async def update_node(
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+    # New plain nodes start on port 0 (kernel-chosen). When one becomes a lighthouse or
+    # relay and the request didn't pick a port, move it to the default fixed port.
+    if body.listen_port is None and node.listen_port == 0 and (node.is_lighthouse or node.is_relay):
+        node.listen_port = DEFAULT_LISTEN_PORT
     # Checked after every field is applied: becoming a lighthouse or relay with port 0 is
     # as wrong as setting port 0 on one.
     if node.listen_port == 0 and (node.is_lighthouse or node.is_relay):
