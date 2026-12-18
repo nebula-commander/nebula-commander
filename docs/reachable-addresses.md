@@ -1,4 +1,4 @@
-# Public endpoint, additional endpoints, listen port and reachable addresses
+# Public endpoint, additional endpoints, listen port, reachable addresses and exclusions
 
 A node has three optional settings that tell the rest of the mesh where to find
 it on the underlay network. They reach peers by different paths, so they are
@@ -107,3 +107,27 @@ Rules:
   certificate.
 - The field is shown for desktop nodes only, like additional reachable
   addresses.
+
+## Excluded interfaces and networks
+
+Nebula reports every address on a node to the lighthouses, and peers try all
+of them. Addresses that no peer can use only slow handshakes down. Docker's
+`172.17.0.1` on another Docker host is that host itself, and Nebula logs
+`Refusing to handshake with myself` for it. Two lists in Node details control
+this:
+
+- **Don't report these interfaces or networks** becomes
+  `lighthouse.local_allow_list`. An entry is an interface name or pattern
+  (`docker0`, `br-.*`; Nebula matches the whole name) or a CIDR
+  (`172.16.0.0/12`). **Add Docker interfaces** adds `docker0`, `br-.*` and
+  `veth.*`.
+- **Never connect to peers at these networks** becomes
+  `lighthouse.remote_allow_list`. Entries are CIDRs. The node skips these
+  addresses whatever other nodes report, including nodes that run an older
+  client.
+
+Every entry is a deny rule, so all other addresses stay allowed. At most 16
+entries per list. A change restarts Nebula on that node only.
+
+ncclient already excludes the host's other Nebula Commander networks, so you
+don't list those here (see "Several networks" in `client/README.md`).

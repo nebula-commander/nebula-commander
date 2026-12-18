@@ -27,7 +27,9 @@ from ..services.config_generator import (
     get_dns_client_config,
     normalize_advertise_addrs,
     normalize_extra_endpoints,
+    normalize_local_exclusions,
     normalize_public_endpoint,
+    normalize_remote_exclusions,
 )
 from ..services.ip_allocator import IPAllocator
 from ..services.cert_manager import CertManager
@@ -68,6 +70,8 @@ class NodeUpdate(BaseModel):
     extra_endpoints: Optional[list[str]] = None  # more static_host_map addresses after public_endpoint
     listen_port: Optional[int] = None  # 0 = kernel-chosen (not for lighthouses/relays)
     advertise_addrs: Optional[list[str]] = None
+    local_exclusions: Optional[list[str]] = None  # interfaces/CIDRs not reported to lighthouses
+    remote_exclusions: Optional[list[str]] = None  # CIDRs of peer addresses never tried
     lighthouse_options: Optional[dict[str, Any]] = None
     logging_options: Optional[dict[str, Any]] = None
     punchy_options: Optional[dict[str, Any]] = None
@@ -92,6 +96,8 @@ class NodeResponse(BaseModel):
     extra_endpoints: list[str] = []
     listen_port: int = DEFAULT_LISTEN_PORT
     advertise_addrs: list[str] = []
+    local_exclusions: list[str] = []
+    remote_exclusions: list[str] = []
     lighthouse_options: Optional[dict[str, Any]] = None
     logging_options: Optional[dict[str, Any]] = None
     punchy_options: Optional[dict[str, Any]] = None
@@ -156,6 +162,8 @@ async def list_nodes(
             extra_endpoints=n.extra_endpoints or [],
             listen_port=DEFAULT_LISTEN_PORT if n.listen_port is None else n.listen_port,
             advertise_addrs=n.advertise_addrs or [],
+            local_exclusions=n.local_exclusions or [],
+            remote_exclusions=n.remote_exclusions or [],
             lighthouse_options=n.lighthouse_options,
             logging_options=n.logging_options,
             punchy_options=n.punchy_options,
@@ -347,6 +355,8 @@ async def get_node(
         extra_endpoints=node.extra_endpoints or [],
         listen_port=DEFAULT_LISTEN_PORT if node.listen_port is None else node.listen_port,
         advertise_addrs=node.advertise_addrs or [],
+        local_exclusions=node.local_exclusions or [],
+        remote_exclusions=node.remote_exclusions or [],
         lighthouse_options=node.lighthouse_options,
         logging_options=node.logging_options,
         punchy_options=node.punchy_options,
@@ -389,6 +399,8 @@ async def update_node(
     original_extra_endpoints = list(node.extra_endpoints or [])
     original_listen_port = DEFAULT_LISTEN_PORT if node.listen_port is None else node.listen_port
     original_advertise_addrs = list(node.advertise_addrs or [])
+    original_local_exclusions = list(node.local_exclusions or [])
+    original_remote_exclusions = list(node.remote_exclusions or [])
     original_lighthouse_options = (
         node.lighthouse_options.copy()
         if isinstance(node.lighthouse_options, dict)
@@ -443,6 +455,13 @@ async def update_node(
             node.advertise_addrs = normalize_advertise_addrs(body.advertise_addrs, net_result.scalar_one_or_none())
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+    try:
+        if body.local_exclusions is not None:
+            node.local_exclusions = normalize_local_exclusions(body.local_exclusions)
+        if body.remote_exclusions is not None:
+            node.remote_exclusions = normalize_remote_exclusions(body.remote_exclusions)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     if body.lighthouse_options is not None:
         node.lighthouse_options = body.lighthouse_options
     if body.logging_options is not None:
@@ -575,6 +594,14 @@ async def update_node(
     new_advertise_addrs = node.advertise_addrs or []
     if original_advertise_addrs != new_advertise_addrs:
         changed["advertise_addrs"] = {"old": original_advertise_addrs, "new": new_advertise_addrs}
+
+    for field, original in (
+        ("local_exclusions", original_local_exclusions),
+        ("remote_exclusions", original_remote_exclusions),
+    ):
+        new = getattr(node, field) or []
+        if original != new:
+            changed[field] = {"old": original, "new": new}
 
     if original_lighthouse_options != node.lighthouse_options:
         changed["lighthouse_options"] = {

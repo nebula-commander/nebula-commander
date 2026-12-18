@@ -398,6 +398,8 @@ export type NodeUpdateData = {
   extra_endpoints?: string[];
   listen_port?: number;
   advertise_addrs?: string[];
+  local_exclusions?: string[];
+  remote_exclusions?: string[];
   lighthouse_options?: import("../types/nodes").LighthouseOptions | null;
   logging_options?: import("../types/nodes").LoggingOptions | null;
   punchy_options?: import("../types/nodes").PunchyOptions | null;

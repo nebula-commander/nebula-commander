@@ -111,6 +111,8 @@ def _run_sqlite_migrations() -> None:
             ("advertise_addrs", "ALTER TABLE nodes ADD COLUMN advertise_addrs TEXT"),
             ("extra_endpoints", "ALTER TABLE nodes ADD COLUMN extra_endpoints TEXT"),
             ("listen_port", "ALTER TABLE nodes ADD COLUMN listen_port INTEGER"),
+            ("local_exclusions", "ALTER TABLE nodes ADD COLUMN local_exclusions TEXT"),
+            ("remote_exclusions", "ALTER TABLE nodes ADD COLUMN remote_exclusions TEXT"),
             ("client_version", "ALTER TABLE nodes ADD COLUMN client_version VARCHAR(32)"),
             ("auto_update", "ALTER TABLE nodes ADD COLUMN auto_update VARCHAR(16)"),
             ("update_available", "ALTER TABLE nodes ADD COLUMN update_available VARCHAR(32)"),

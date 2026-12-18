@@ -88,6 +88,16 @@ Nebula Commander) and keeps its own token, config and DNS; the desktop apps show
   call every network's device `nebula1`; when a second such network joins, ncclient
   names its device `nc-<network id>` instead (the first network keeps `nebula1`). The
   name sticks, so it doesn't change again when the other network is removed.
+- **No network inside another.** Each network's Nebula is told not to report the
+  other networks' tun devices to its lighthouses (`lighthouse.local_allow_list`) and
+  not to try peer addresses inside their overlays (`lighthouse.remote_allow_list`).
+  Without this, two devices that share two networks could carry one network's packets
+  inside the other. Packets near the MTU then get fragmented and lost: SSH between two
+  machines on the same LAN hangs at key exchange while small pings work. A network
+  that joins or leaves, or another network's device coming up for the first time,
+  restarts the other networks' Nebula once. Other interfaces, such as Docker bridges,
+  are set per node in Nebula Commander (node details → **Don't report these
+  interfaces or networks**).
 - **Commands for one network** take `--network NAME` when there's more than one, e.g.
   `ncclient routes --network customer list`.
 - Each network's files are in `<output dir>/networks/<id>/`. A device enrolled with an

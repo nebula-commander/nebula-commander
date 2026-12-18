@@ -36,6 +36,8 @@ import { downloadBlob } from "../utils/download";
 import { useTheme } from "../contexts/ThemeContext";
 import { useErrorToast } from "../contexts/ToastContext";
 import { contrastTextColor } from "../theme/tokens";
+import { ExclusionListField } from "../components/ExclusionListField";
+import { checkLocalExclusion, checkRemoteExclusion } from "../utils/exclusions";
 
 const PUBLIC_ENDPOINT_HELP =
   "Optional. Where other nodes can reach this one directly (Nebula's UDP port, usually 4242). " +
@@ -51,6 +53,18 @@ const LISTEN_PORT_HELP =
 const ADVERTISE_ADDRS_HELP =
   "Optional. Extra IP:port addresses this node reports to lighthouses, for ones Nebula can't discover " +
   "itself (port forwards, a second uplink). Add one at a time; IP addresses only, port 0 is Nebula's listen port.";
+
+/** Interface names Docker creates: the default bridge, user-defined bridges, and container veths. */
+const DOCKER_INTERFACES = ["docker0", "br-.*", "veth.*"];
+
+const LOCAL_EXCLUSIONS_HELP =
+  "Addresses on these interfaces or in these networks are not reported to lighthouses, so peers never " +
+  "try them. Use it for Docker bridges and other VPNs. An interface entry is a name or a pattern " +
+  "(br-.* matches every br- interface). ncclient already excludes the host's other Nebula Commander networks.";
+
+const REMOTE_EXCLUSIONS_HELP =
+  "This node never tries a peer address inside these networks, whatever the lighthouses report. " +
+  "Use it when other nodes report addresses this node can't reach, or reaches the wrong host at.";
 
 /** Same limit as the backend's MAX_ADVERTISE_ADDRS (services/config_generator.py). */
 const MAX_ADVERTISE_ADDRS = 8;
@@ -167,6 +181,8 @@ export function Nodes() {
     public_endpoint: string;
     listen_port: string;
     advertise_addrs: string[];
+    local_exclusions: string[];
+    remote_exclusions: string[];
     extra_endpoints: string[];
     interval_seconds: string;
     log_level: string;
@@ -187,6 +203,8 @@ export function Nodes() {
     public_endpoint: "",
     listen_port: "4242",
     advertise_addrs: [],
+    local_exclusions: [],
+    remote_exclusions: [],
     extra_endpoints: [],
     interval_seconds: "60",
     log_level: "info",
@@ -516,6 +534,8 @@ export function Nodes() {
       public_endpoint: node.public_endpoint ?? "",
       listen_port: String(node.listen_port ?? 4242),
       advertise_addrs: node.advertise_addrs ?? [],
+      local_exclusions: node.local_exclusions ?? [],
+      remote_exclusions: node.remote_exclusions ?? [],
       extra_endpoints: node.extra_endpoints ?? [],
       group: (node.groups && node.groups[0]) ?? "",
       interval_seconds: String(opts?.interval_seconds ?? 60),
@@ -756,6 +776,8 @@ export function Nodes() {
       (deviceDetailsForm.public_endpoint ?? "") !== (node.public_endpoint ?? "") ||
       deviceDetailsForm.listen_port.trim() !== String(node.listen_port ?? 4242) ||
       deviceDetailsForm.advertise_addrs.join(",") !== (node.advertise_addrs ?? []).join(",") ||
+      deviceDetailsForm.local_exclusions.join(",") !== (node.local_exclusions ?? []).join(",") ||
+      deviceDetailsForm.remote_exclusions.join(",") !== (node.remote_exclusions ?? []).join(",") ||
       deviceDetailsForm.extra_endpoints.join(",") !== (node.extra_endpoints ?? []).join(",") ||
       String(deviceDetailsForm.interval_seconds ?? 60) !== String(opts?.interval_seconds ?? 60) ||
       (deviceDetailsForm.log_level ?? "info") !== (logOpts?.level ?? "info") ||
@@ -824,6 +846,8 @@ export function Nodes() {
         public_endpoint: deviceDetailsForm.public_endpoint.trim(),
         listen_port,
         advertise_addrs: deviceDetailsForm.advertise_addrs,
+        local_exclusions: deviceDetailsForm.local_exclusions,
+        remote_exclusions: deviceDetailsForm.remote_exclusions,
         // Only alongside a public endpoint (the API rejects them without one).
         extra_endpoints: deviceDetailsForm.public_endpoint.trim() ? deviceDetailsForm.extra_endpoints : [],
         group,
@@ -862,6 +886,8 @@ export function Nodes() {
               public_endpoint: updated.public_endpoint ?? "",
               listen_port: String(updated.listen_port ?? 4242),
               advertise_addrs: updated.advertise_addrs ?? [],
+              local_exclusions: updated.local_exclusions ?? [],
+              remote_exclusions: updated.remote_exclusions ?? [],
               extra_endpoints: updated.extra_endpoints ?? [],
               interval_seconds: String(updated.lighthouse_options?.interval_seconds ?? 60),
               log_level: updated.logging_options?.level ?? "info",
@@ -2177,6 +2203,32 @@ export function Nodes() {
 
                                     {deviceDetailsForm.platform === "desktop" && (
                                       <div className="border-t border-gray-200 dark:border-gray-700 pt-4 space-y-4">
+                                        <ExclusionListField
+                                          id="dd_local_exclusions"
+                                          label="Don't report these interfaces or networks"
+                                          help={LOCAL_EXCLUSIONS_HELP}
+                                          values={deviceDetailsForm.local_exclusions}
+                                          editing={deviceDetailsModal.isEditing}
+                                          placeholder="e.g. docker0, br-.* or 172.16.0.0/12"
+                                          onChange={(local_exclusions) => setDeviceDetailsForm((f) => ({ ...f, local_exclusions }))}
+                                          validate={checkLocalExclusion}
+                                          presets={[{ label: "Add Docker interfaces", entries: DOCKER_INTERFACES }]}
+                                        />
+                                        <ExclusionListField
+                                          id="dd_remote_exclusions"
+                                          label="Never connect to peers at these networks"
+                                          help={REMOTE_EXCLUSIONS_HELP}
+                                          values={deviceDetailsForm.remote_exclusions}
+                                          editing={deviceDetailsModal.isEditing}
+                                          placeholder="e.g. 172.16.0.0/12"
+                                          onChange={(remote_exclusions) => setDeviceDetailsForm((f) => ({ ...f, remote_exclusions }))}
+                                          validate={checkRemoteExclusion}
+                                        />
+                                      </div>
+                                    )}
+
+                                    {deviceDetailsForm.platform === "desktop" && (
+                                      <div className="border-t border-gray-200 dark:border-gray-700 pt-4 space-y-4">
                                         <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
                                           Subnet Router & Exit Node Config
                                         </p>
@@ -2447,6 +2499,8 @@ export function Nodes() {
                                                 public_endpoint: node.public_endpoint ?? "",
                                                 listen_port: String(node.listen_port ?? 4242),
                                                 advertise_addrs: node.advertise_addrs ?? [],
+                                                local_exclusions: node.local_exclusions ?? [],
+                                                remote_exclusions: node.remote_exclusions ?? [],
                                                 extra_endpoints: node.extra_endpoints ?? [],
                                                 interval_seconds: String(node.lighthouse_options?.interval_seconds ?? 60),
                                                 log_level: node.logging_options?.level ?? "info",

@@ -65,6 +65,10 @@ export interface Node {
   listen_port: number;
   /** Nebula lighthouse.advertise_addrs ("ip:port"). Not sent to lighthouses' own config. */
   advertise_addrs: string[];
+  /** Interfaces (names/patterns) and CIDRs not reported to lighthouses (lighthouse.local_allow_list). */
+  local_exclusions: string[];
+  /** CIDRs of peer addresses this node never tries (lighthouse.remote_allow_list). */
+  remote_exclusions: string[];
   lighthouse_options: LighthouseOptions | null;
   logging_options: LoggingOptions | null;
   punchy_options: PunchyOptions | null;

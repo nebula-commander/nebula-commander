@@ -950,6 +950,7 @@ def run_poll_loop(
     enrollment_id: str | None = None,
     manage_host: bool = True,
     config_filter: "Callable[[bytes], bytes] | None" = None,
+    host_fingerprint: "Callable[[], object] | None" = None,
 ) -> None:
     """
     Poll for config/certs and optionally run Nebula. Exits when stop_event is set.
@@ -961,6 +962,9 @@ def run_poll_loop(
     that once itself and passes False.
     config_filter: a last local rewrite of config.yaml before it's written (the
     supervisor moves a network off a listen port another network already uses).
+    host_fingerprint: a snapshot of host state config_filter depends on (the supervisor:
+    the other networks on this host). When it changes, the config is re-filtered and
+    refetched, the same way a local route accept/reject is applied.
     status_callback(status, message) is called with "idle", "connected", or "error".
     When accept_dns is True, fetch dns-client-config, write dns-client.json, and apply
     split-horizon DNS (systemd-resolved / NRPT); remove on exit and on start.
@@ -1055,7 +1059,7 @@ def run_poll_loop(
         pass
     last_advertised_routes: list[str] | None = None  # this node's own advertised routes, for change detection (Linux routing only)
     last_routes_tun_dev: str | None = None  # the tun device last_advertised_routes was applied to (its nft rules match it by name)
-    last_route_selection_fingerprint = None  # locally accepted subnet routes/exit node - see _route_selection_fingerprint
+    last_route_selection_fingerprint = None  # locally accepted subnet routes/exit node (see _route_selection_fingerprint) and host_fingerprint
     details_known = False  # this network's name is in settings (see _fill_enrollment_details)
     # Following a server move (client/server_move.py); per enrolled network only.
     from client.server_move import MOVE_HEADER, MoveTracker
@@ -1272,10 +1276,10 @@ def run_poll_loop(
                 accepted_subnet_routes = current_settings.get("accepted_subnet_routes") or []
                 accepted_exit_node = current_settings.get("accepted_exit_node")
                 exit_allow_lan = current_settings.get("exit_allow_lan", True) is not False
-                route_selection_fingerprint = _route_selection_fingerprint(
+                route_selection_fingerprint = (_route_selection_fingerprint(
                     accepted_subnet_routes, accepted_exit_node, exit_allow_lan,
                     bool(current_settings.get("host_exit_active")),
-                )
+                ), host_fingerprint() if host_fingerprint is not None else None)
                 if route_selection_fingerprint != last_route_selection_fingerprint:
                     # Also on the first pass: the Windows app's reject restarts this whole
                     # loop, so "changed since last time" can't be the only trigger.

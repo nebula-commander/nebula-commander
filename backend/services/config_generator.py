@@ -280,6 +280,102 @@ def normalize_advertise_addrs(addrs: list[str], network_cidr: str|None = None) -
     return normalized
 
 
+MAX_EXCLUSIONS = 16
+# Interface patterns are Go regexps that nebula anchors (^...$). Allow the characters a
+# name or a simple pattern needs ("docker.*", "br-.*", "veth[0-9a-f]+") and nothing that
+# Python's re and Go's RE2 read differently.
+_INTERFACE_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.*+?|()\[\]-]{1,64}$")
+
+
+def _excluded_cidr(raw: str, label: str) -> Optional[str]:
+    """raw as a normalized CIDR, or None if it isn't one. Raises ValueError for a
+    CIDR that would exclude every address of its family."""
+    try:
+        net = ipaddress.ip_network(raw, strict=False)
+    except ValueError:
+        return None
+    if net.prefixlen == 0:
+        raise ValueError(f"{label} {raw!r} would exclude every address")
+    return str(net)
+
+
+def _dedup_limited(entries: list[str], label: str) -> list[str]:
+    normalized: list[str] = []
+    for e in entries:
+        if e not in normalized:
+            normalized.append(e)
+    if len(normalized) > MAX_EXCLUSIONS:
+        raise ValueError(f"At most {MAX_EXCLUSIONS} {label} per node")
+    return normalized
+
+
+def normalize_local_exclusions(entries: list[str]) -> list[str]:
+    """
+    Validate what a node must not report to its lighthouses (lighthouse.local_allow_list
+    with every rule false). Each entry is a CIDR ("172.16.0.0/12") or an interface name
+    or pattern ("docker0", "br-.*"), which nebula matches against the whole name.
+    Returns CIDRs normalized and entries deduplicated. Raises ValueError with a
+    user-facing message.
+    """
+    out: list[str] = []
+    for raw in entries:
+        s = str(raw).strip()
+        if not s:
+            continue
+        if "," in s or any(c.isspace() for c in s):
+            raise ValueError(f"Enter one interface or CIDR per entry (got {s!r})")
+        cidr = _excluded_cidr(s, "Excluded network")
+        if cidr is not None:
+            out.append(cidr)
+            continue
+        if not _INTERFACE_PATTERN_RE.match(s):
+            raise ValueError(
+                f"Excluded interface {s!r} may only use letters, digits and _ . - * + ? | ( ) [ ]"
+            )
+        try:
+            re.compile(s)
+        except re.error as e:
+            raise ValueError(f"Excluded interface {s!r} is not a valid pattern: {e}") from None
+        out.append(s)
+    return _dedup_limited(out, "excluded local interfaces and networks")
+
+
+def normalize_remote_exclusions(entries: list[str]) -> list[str]:
+    """
+    Validate the peer addresses a node must never try (lighthouse.remote_allow_list with
+    every rule false): CIDRs only. Returns them normalized and deduplicated. Raises
+    ValueError with a user-facing message.
+    """
+    out: list[str] = []
+    for raw in entries:
+        s = str(raw).strip()
+        if not s:
+            continue
+        cidr = _excluded_cidr(s, "Excluded peer network")
+        if cidr is None:
+            raise ValueError(f"Excluded peer network must be a CIDR such as 172.16.0.0/12, got {s!r}")
+        out.append(cidr)
+    return _dedup_limited(out, "excluded peer networks")
+
+
+def _local_allow_list(exclusions: list[str]) -> dict[str, Any]:
+    """lighthouse.local_allow_list that denies every entry: CIDRs as keys, interface
+    patterns under "interfaces". All rules are false, so nebula allows everything else
+    (it infers the default as the inverse of the rules)."""
+    section: dict[str, Any] = {}
+    interfaces: dict[str, bool] = {}
+    for entry in exclusions:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            interfaces[entry] = False
+        else:
+            section[entry] = False
+    if interfaces:
+        section = {"interfaces": interfaces, **section}
+    return section
+
+
 def _default_static_host_map(hosts_with_endpoint: list[tuple[str, list[str]]]) -> dict[str, list[str]]:
     """hosts_with_endpoint: list of (nebula_ip, [normalized endpoints]). Nebula tries
     every address listed for a host."""
@@ -297,7 +393,8 @@ def _lighthouse_section(
     node: Node,
     other_lighthouse_ips: list[str],
 ) -> dict[str, Any]:
-    """Build lighthouse section: am_lighthouse, hosts, optional interval and advertise_addrs. DNS is served by ncclient dnsmasq only."""
+    """Build lighthouse section: am_lighthouse, hosts, optional interval, advertise_addrs
+    and the local/remote allow lists. DNS is served by ncclient dnsmasq only."""
     section: dict[str, Any] = {
         "am_lighthouse": node.is_lighthouse,
         "hosts": other_lighthouse_ips,
@@ -308,6 +405,10 @@ def _lighthouse_section(
     # Lighthouses never send host updates, so nebula ignores this on them
     if not node.is_lighthouse and node.advertise_addrs:
         section["advertise_addrs"] = list(node.advertise_addrs)
+    if node.local_exclusions:
+        section["local_allow_list"] = _local_allow_list(node.local_exclusions)
+    if node.remote_exclusions:
+        section["remote_allow_list"] = {cidr: False for cidr in node.remote_exclusions}
     return section
 
 

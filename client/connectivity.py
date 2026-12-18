@@ -71,6 +71,45 @@ def interface_ipv4(dev: str) -> str | None:
     return out if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", out or "") else None
 
 
+def interface_networks(dev: str) -> list[str]:
+    """The networks (CIDRs) of the addresses on an interface, e.g. ["192.168.200.0/24"]
+    for a tun device holding 192.168.200.14/24. IPv6 link-local addresses are left out.
+    Empty if the device doesn't exist, has no addresses, or the lookup fails."""
+    import ipaddress
+
+    if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,64}", dev):
+        return []
+    try:
+        if sys.platform == "win32":
+            out = subprocess.run(  # nosec B603 B607 - fixed argv; dev validated above
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 f"Get-NetIPAddress -InterfaceAlias '{dev}' -ErrorAction SilentlyContinue"
+                 " | ForEach-Object { $_.IPAddress + '/' + $_.PrefixLength }"],
+                capture_output=True, text=True, timeout=15,
+            ).stdout
+            found = [line.strip() for line in out.splitlines()]
+        else:
+            out = subprocess.run(  # nosec B603 B607
+                ["ip", "-o", "addr", "show", "dev", dev],
+                capture_output=True, text=True, timeout=5,
+            ).stdout
+            found = re.findall(r"\binet6? ([0-9a-fA-F:.]+/\d+)", out)
+    except (subprocess.SubprocessError, OSError):
+        return []
+    networks: list[str] = []
+    for item in found:
+        try:
+            iface = ipaddress.ip_interface(re.sub(r"%[^/]*", "", item))  # drop a Windows zone id
+        except ValueError:
+            continue
+        if iface.ip.is_link_local:
+            continue
+        net = str(iface.network)
+        if net not in networks:
+            networks.append(net)
+    return networks
+
+
 def _windows_interface_ipv4(dev: str) -> str | None:
     """IPv4 address of the adapter whose friendly name is dev, via GetAdaptersAddresses:
     milliseconds, where a PowerShell Get-NetIPAddress takes about a second - so

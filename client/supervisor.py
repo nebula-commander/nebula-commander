@@ -16,6 +16,9 @@ Host-wide pieces live here rather than in each loop:
 - tun devices: two networks can't share one. Servers before 0.8.0 give every network
   the legacy nebula1 (or no tun.dev, which Nebula reads as nebula1), so a second such
   network is renamed locally to nc-<its id> - see _dev_filter;
+- nested overlays: each network's nebula is told not to report the other networks' tun
+  devices to its lighthouses and not to use peer addresses inside their overlays, so
+  one network never tunnels through another (client/allow_lists.py, _allow_list_filter);
 - one status for the whole host (status_callback) on top of each network's own
   status.json, for apps and logs that show a single line.
 """
@@ -25,6 +28,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -34,6 +38,9 @@ __all__ = ["Supervisor"]
 
 # The device every network got before servers set one per network (Nebula's default).
 LEGACY_TUN_DEV = "nebula1"
+# How long a network's overlay CIDRs, read from its tun device, are reused before the
+# device is asked again. They only change when an admin changes the network's subnet.
+OVERLAY_CIDR_TTL = 600.0
 
 
 @dataclass
@@ -75,6 +82,10 @@ class Supervisor:
         self._save_network_status = save_network_status or _default_save_network_status
         self._loops: dict[str, _Loop] = {}
         self._ports: dict[str, int] = {}
+        # enrollment id -> (tun device, its overlay CIDRs, monotonic time read). Kept
+        # while the device is down, so a sibling network's restart doesn't change every
+        # other network's config and restart its nebula too.
+        self._overlays: dict[str, tuple[str, list[str], float]] = {}
         self._lock = threading.Lock()
         self._last_host_status: Optional[tuple] = None
         self._migrate_failed = False
@@ -162,6 +173,7 @@ class Supervisor:
                 "enrollment_id": eid,
                 "manage_host": False,
                 "config_filter": self._config_filter(eid, name),
+                "host_fingerprint": lambda: self._siblings(eid),
             },
             name=f"network-{eid}",
             daemon=True,
@@ -177,6 +189,7 @@ class Supervisor:
             loop.thread.join(timeout=30)
         with self._lock:
             self._ports.pop(eid, None)
+            self._overlays.pop(eid, None)
         if remove_dir:
             shutil.rmtree(cfg.enrollment_dir(self.output_dir, eid), ignore_errors=True)
         self._report_host_status()
@@ -241,7 +254,8 @@ class Supervisor:
 
     def _config_filter(self, eid: str, name: str) -> Callable[[bytes], bytes]:
         dev_filter, port_filter = self._dev_filter(eid, name), self._port_filter(eid, name)
-        return lambda config_bytes: port_filter(dev_filter(config_bytes))
+        allow_filter = self._allow_list_filter(eid)
+        return lambda config_bytes: allow_filter(port_filter(dev_filter(config_bytes)))
 
     # --- tun devices -------------------------------------------------------------------
 
@@ -304,6 +318,63 @@ class Supervisor:
             if not isinstance(parsed.get("tun"), dict):
                 parsed["tun"] = {}
             parsed["tun"]["dev"] = own
+            return yaml.safe_dump(parsed, default_flow_style=False, sort_keys=False).encode()
+        return f
+
+    # --- nested overlays ---------------------------------------------------------------
+
+    def _overlay_cidrs(self, eid: str, dev: str) -> list[str]:
+        """A network's overlay CIDRs, read from its tun device (cached, see _overlays).
+        Empty until the device has come up once."""
+        now = time.monotonic()
+        with self._lock:
+            cached = self._overlays.get(eid)
+        if cached and cached[0] == dev and cached[1] and now - cached[2] < OVERLAY_CIDR_TTL:
+            return cached[1]
+        from client.connectivity import interface_networks
+        cidrs = interface_networks(dev)
+        if not cidrs and cached and cached[0] == dev:
+            cidrs = cached[1]  # down right now: keep what it had
+        with self._lock:
+            self._overlays[eid] = (dev, cidrs, now)
+        return cidrs
+
+    def _siblings(self, eid: str) -> tuple:
+        """((tun device, (overlay CIDRs...)), ...) of every other network on this host
+        that has a config. run_poll_loop re-filters its config when this changes - a
+        network enrolled or removed, or a sibling's device coming up for the first time -
+        because the server's config (and its ETag) doesn't change then."""
+        siblings = []
+        for other in [e["id"] for e in cfg.enrollments(cfg.load_settings())]:
+            if other == eid:
+                continue
+            dev = self._dev_on_disk(other)
+            if dev is None:
+                continue
+            siblings.append((dev, tuple(self._overlay_cidrs(other, dev))))
+        return tuple(sorted(siblings))
+
+    def _allow_list_filter(self, eid: str) -> Callable[[bytes], bytes]:
+        """Exclude the other networks' tun devices and overlays from this network's
+        underlay addresses (client/allow_lists.py). Unchanged bytes when this is the
+        only network, so a single-network host's config stays what the server sent."""
+        def f(config_bytes: bytes) -> bytes:
+            siblings = self._siblings(eid)
+            if not siblings:
+                return config_bytes
+            import yaml
+            from client.allow_lists import exclude_sibling_networks
+            try:
+                parsed = yaml.safe_load(config_bytes)
+            except yaml.YAMLError:
+                return config_bytes
+            if not isinstance(parsed, dict):
+                return config_bytes
+            own = (parsed.get("tun") or {}).get("dev") if isinstance(parsed.get("tun"), dict) else None
+            own = own or LEGACY_TUN_DEV
+            devices = [dev for dev, _ in siblings if dev != own]
+            cidrs = [c for _, cs in siblings for c in cs]
+            exclude_sibling_networks(parsed, devices, cidrs)
             return yaml.safe_dump(parsed, default_flow_style=False, sort_keys=False).encode()
         return f
 
