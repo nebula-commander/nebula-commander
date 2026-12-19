@@ -107,3 +107,24 @@ Rules:
   certificate.
 - The field is shown for desktop nodes only, like additional reachable
   addresses.
+
+## Socket buffers
+
+Every node gets Nebula's `listen.read_buffer` and `listen.write_buffer` set to
+10 MiB. Change both per network on the network page → **UDP socket buffers**.
+
+The kernel default (`net.core.rmem_default`, about 208 KiB on Linux) holds
+about 3 ms of traffic at 500 Mbit/s. A short stall in Nebula overflows it, and
+the kernel drops packets before Nebula reads them. TCP through the tunnel
+treats each drop as congestion, so single-stream throughput on a long path
+falls far below the link speed. `RcvbufErrors` in `/proc/net/udp` or
+`netstat -su` counts these drops.
+
+Rules:
+
+- `0` leaves the key out, and the node keeps the kernel default.
+- Other values must be between 64 KiB and 256 MiB.
+- Only Nebula on Linux reads these keys. It sets them with
+  `SO_RCVBUFFORCE`/`SO_SNDBUFFORCE`, so `net.core.rmem_max` does not cap them
+  for a Nebula with `CAP_NET_ADMIN`, which ncclient already has.
+- Changing either value restarts Nebula on every node in the network.

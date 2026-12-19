@@ -20,6 +20,39 @@ DEFAULT_PKI_CA = "/etc/nebula/ca.crt"
 DEFAULT_PKI_CERT = "/etc/nebula/host.crt"
 DEFAULT_PKI_KEY = "/etc/nebula/host.key"
 DEFAULT_LISTEN_PORT = 4242
+# Nebula's listen.read_buffer / listen.write_buffer in bytes, for networks that don't set
+# their own. The kernel default (net.core.rmem_default, ~208 KiB) holds about 3 ms of
+# traffic at 500 Mbit/s, so a short stall in nebula overflows it and the kernel drops
+# packets before nebula reads them - which TCP through the tunnel sees as loss. The kernel
+# doubles the 10 MiB default to 20 MiB, enough for stalls well over 100 ms at 500 Mbit/s.
+# Only Nebula on Linux reads these keys (udp/udp_linux.go; Android builds use
+# udp_generic.go); it sets them with SO_RCVBUFFORCE/SO_SNDBUFFORCE, which ncclient's
+# CAP_NET_ADMIN allows, so net.core.rmem_max does not cap them.
+DEFAULT_LISTEN_BUFFER = 10 * 1024 * 1024
+# 0 = leave the key out (the kernel default). Anything else must be in this range.
+MIN_LISTEN_BUFFER = 64 * 1024
+MAX_LISTEN_BUFFER = 256 * 1024 * 1024
+
+
+def network_listen_buffers(network: Network) -> tuple[int, int]:
+    """(read, write) socket buffer sizes for a network's nodes; None stored means
+    DEFAULT_LISTEN_BUFFER, 0 means the kernel default."""
+    read = network.listen_read_buffer
+    write = network.listen_write_buffer
+    return (
+        DEFAULT_LISTEN_BUFFER if read is None else read,
+        DEFAULT_LISTEN_BUFFER if write is None else write,
+    )
+
+
+def validate_listen_buffer(value: int, field: str) -> int:
+    """Validate an admin-entered socket buffer size (bytes). Raises ValueError with a
+    user-facing message."""
+    if value != 0 and not MIN_LISTEN_BUFFER <= value <= MAX_LISTEN_BUFFER:
+        raise ValueError(
+            f"{field} must be 0 (system default) or {MIN_LISTEN_BUFFER}-{MAX_LISTEN_BUFFER} bytes"
+        )
+    return value
 
 
 def listen_port_for_new_node(
@@ -311,8 +344,18 @@ def _lighthouse_section(
     return section
 
 
-def _default_listen(port: int = DEFAULT_LISTEN_PORT) -> dict[str, Any]:
-    return {"host": "0.0.0.0", "port": port}  # nosec B104 - Nebula node config needs all interfaces
+def _default_listen(
+    port: int = DEFAULT_LISTEN_PORT,
+    read_buffer: int = DEFAULT_LISTEN_BUFFER,
+    write_buffer: int = DEFAULT_LISTEN_BUFFER,
+) -> dict[str, Any]:
+    """listen section. A buffer of 0 leaves its key out, so nebula keeps the kernel default."""
+    listen: dict[str, Any] = {"host": "0.0.0.0", "port": port}  # nosec B104 - Nebula node config needs all interfaces
+    if read_buffer:
+        listen["read_buffer"] = read_buffer
+    if write_buffer:
+        listen["write_buffer"] = write_buffer
+    return listen
 
 
 def _collect_advertised_routes(node: Node, peer_nodes: list[Node]) -> list[dict[str, Any]]:
@@ -634,7 +677,10 @@ def build_config(
         "static_host_map": _default_static_host_map(hosts_with_endpoint) if hosts_with_endpoint else {},
         "lighthouse": _lighthouse_section(node, other_lighthouse_ips),
         "relay": _relay_section(node, other_relay_ips),
-        "listen": _default_listen(DEFAULT_LISTEN_PORT if node.listen_port is None else node.listen_port),
+        "listen": _default_listen(
+            DEFAULT_LISTEN_PORT if node.listen_port is None else node.listen_port,
+            *network_listen_buffers(network),
+        ),
         "punchy": _punchy_section(node),
         "tun": _default_tun(
             network_tun_dev(network) if per_network_tun_dev else DEFAULT_TUN_DEV,

@@ -27,9 +27,12 @@ from ..models import (
 )
 from ..services.audit import get_client_ip, log_audit
 from ..services.config_generator import (
+    DEFAULT_LISTEN_BUFFER,
     DEFAULT_TUN_DEV,
     generate_tun_dev,
+    network_listen_buffers,
     network_tun_dev,
+    validate_listen_buffer,
     validate_tun_dev,
 )
 from ..services.ip_allocator import IPAllocator
@@ -55,6 +58,9 @@ class NetworkResponse(BaseModel):
     cert_version: int = 2
     cert_curve: str = "25519"
     tun_dev: str = DEFAULT_TUN_DEV
+    # Nebula listen.read_buffer / listen.write_buffer (bytes) for every node; 0 = kernel default.
+    listen_read_buffer: int = DEFAULT_LISTEN_BUFFER
+    listen_write_buffer: int = DEFAULT_LISTEN_BUFFER
     created_at: str
     # Summary counts for the Networks list/detail cards. Node active/total is
     # deliberately not here - that's computed client-side from the node list so the
@@ -73,6 +79,14 @@ class NetworkListResponse(NetworkResponse):
     can_manage_nodes: Optional[bool] = None
     can_invite_users: Optional[bool] = None
     can_manage_firewall: Optional[bool] = None
+
+
+_LISTEN_BUFFER_LABELS = {"listen_read_buffer": "Receive buffer", "listen_write_buffer": "Send buffer"}
+
+
+def _listen_buffer_fields(network: Network) -> dict[str, int]:
+    read, write = network_listen_buffers(network)
+    return {"listen_read_buffer": read, "listen_write_buffer": write}
 
 
 async def _taken_tun_devs(session: AsyncSession, exclude_network_id: Optional[int] = None) -> set[str]:
@@ -130,6 +144,8 @@ class NetworkUpdate(BaseModel):
     """No network-level firewall (defined.net style: only per-group inbound rules)."""
     name: Optional[str] = None  # If set, must be unique across all networks
     tun_dev: Optional[str] = None  # If set, must be "nc-..." and unique across networks
+    listen_read_buffer: Optional[int] = None  # Bytes; 0 = kernel default
+    listen_write_buffer: Optional[int] = None  # Bytes; 0 = kernel default
 
 
 @router.get("", response_model=list[NetworkListResponse])
@@ -167,6 +183,7 @@ async def list_networks(
                 cert_version=n.cert_version,
                 cert_curve=n.cert_curve,
                 tun_dev=network_tun_dev(n),
+                **_listen_buffer_fields(n),
                 created_at=n.created_at.isoformat() if n.created_at else "",
                 role="admin",
                 can_manage_nodes=True,
@@ -207,6 +224,7 @@ async def list_networks(
             cert_version=n.cert_version,
             cert_curve=n.cert_curve,
             tun_dev=network_tun_dev(n),
+            **_listen_buffer_fields(n),
             created_at=n.created_at.isoformat() if n.created_at else "",
             role=perms[n.id].role if n.id in perms else None,
             can_manage_nodes=perms[n.id].can_manage_nodes if n.id in perms else None,
@@ -310,6 +328,7 @@ async def create_network(
         cert_version=network.cert_version,
         cert_curve=network.cert_curve,
         tun_dev=network_tun_dev(network),
+        **_listen_buffer_fields(network),
         created_at=network.created_at.isoformat() if network.created_at else "",
         # Known exactly from what was just created above - no query needed.
         group_count=0,
@@ -368,6 +387,7 @@ async def get_network(
         cert_version=network.cert_version,
         cert_curve=network.cert_curve,
         tun_dev=network_tun_dev(network),
+        **_listen_buffer_fields(network),
         created_at=network.created_at.isoformat() if network.created_at else "",
         **(await _get_network_counts(session, [network.id]))[network.id],
     )
@@ -406,6 +426,12 @@ async def update_network(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only network owners can update networks"
         )
+    for field, label in _LISTEN_BUFFER_LABELS.items():
+        if getattr(body, field) is not None:
+            try:
+                validate_listen_buffer(getattr(body, field), label)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
     # Old/new pairs for every field that changes, for the audit log.
     changed: dict = {}
 
@@ -435,6 +461,14 @@ async def update_network(
             network.tun_dev = new_tun_dev
             await session.flush()
 
+    current_buffers = _listen_buffer_fields(network)
+    for field in _LISTEN_BUFFER_LABELS:
+        value = getattr(body, field)
+        if value is not None and value != current_buffers[field]:
+            changed[field] = (current_buffers[field], value)
+            setattr(network, field, value)
+    await session.flush()
+
     await session.refresh(network)
 
     details = {"changed": changed} if changed else None
@@ -456,6 +490,7 @@ async def update_network(
         cert_version=network.cert_version,
         cert_curve=network.cert_curve,
         tun_dev=network_tun_dev(network),
+        **_listen_buffer_fields(network),
         created_at=network.created_at.isoformat() if network.created_at else "",
         **(await _get_network_counts(session, [network.id]))[network.id],
     )

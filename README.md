@@ -94,6 +94,8 @@
   listen port and additional reachable addresses (port forwards, second uplinks,
   several nodes behind one NAT) — see
   [docs/reachable-addresses.md](docs/reachable-addresses.md)
+- Larger UDP socket buffers on every node by default (10 MiB, per network), so short
+  stalls in Nebula don't drop packets on fast links
 - Per-account color theming — every user can customize button, status, badge, and
   background colors independently for light and dark mode, and save named presets
 

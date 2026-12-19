@@ -33,6 +33,8 @@ class Network(Base):
     cert_version: Mapped[int] = mapped_column(Integer, default=2)  # nebula cert format version for this network's CA
     cert_curve: Mapped[str] = mapped_column(String(16), default="25519")  # "25519" or "P256"
     tun_dev: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)  # Nebula tun.dev for every node; None = DEFAULT_TUN_DEV
+    listen_read_buffer: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # Nebula listen.read_buffer (bytes); None = DEFAULT_LISTEN_BUFFER, 0 = kernel default
+    listen_write_buffer: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # Nebula listen.write_buffer (bytes); None = DEFAULT_LISTEN_BUFFER, 0 = kernel default
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     nodes: Mapped[list["Node"]] = relationship(

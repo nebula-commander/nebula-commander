@@ -6,7 +6,13 @@ import { RequireNetworkOwner } from '../components/permissions/RequireNetworkOwn
 import { apiClient, listNodes, updateNetwork } from '../api/client';
 import { isNodeActive } from '../utils/nodeStatus';
 import type { Node } from '../types/nodes';
-import { TUN_DEV_PREFIX, TUN_DEV_SUFFIX_MAX_LEN } from '../types/networks';
+import {
+  LISTEN_BUFFER_MAX,
+  LISTEN_BUFFER_MIN,
+  TUN_DEV_PREFIX,
+  TUN_DEV_SUFFIX_MAX_LEN,
+  formatListenBuffer,
+} from '../types/networks';
 import { GroupAccessDiagram } from '../components/GroupAccessDiagram';
 import { startReauthFlow } from './ReauthComplete';
 
@@ -16,6 +22,8 @@ interface NetworkInfo {
   subnet_cidr: string;
   cert_curve: "25519" | "P256";
   tun_dev: string;
+  listen_read_buffer: number;
+  listen_write_buffer: number;
   created_at: string;
   group_count: number;
 }
@@ -87,6 +95,47 @@ export const NetworkDetail: React.FC = () => {
       setTunDevError(e instanceof Error ? e.message : String(e));
     } finally {
       setTunDevSaving(false);
+    }
+  };
+
+  // Socket buffer sizes in MiB as typed: null while not editing
+  const [buffersDraft, setBuffersDraft] = useState<{ read: string; write: string } | null>(null);
+  const [buffersError, setBuffersError] = useState<string | null>(null);
+  const [buffersSaving, setBuffersSaving] = useState(false);
+
+  const mibToBytes = (text: string, label: string): number => {
+    const mib = Number(text.trim());
+    const bytes = Math.round(mib * 1024 * 1024);
+    if (text.trim() === "" || !Number.isFinite(mib) || (bytes !== 0 && (bytes < LISTEN_BUFFER_MIN || bytes > LISTEN_BUFFER_MAX))) {
+      throw new Error(
+        `${label} must be 0 (system default) or ${LISTEN_BUFFER_MIN / 1024 / 1024}-${LISTEN_BUFFER_MAX / 1024 / 1024} MiB`
+      );
+    }
+    return bytes;
+  };
+
+  const saveBuffers = async () => {
+    if (!networkId || buffersDraft === null) return;
+    setBuffersError(null);
+    let listen_read_buffer: number, listen_write_buffer: number;
+    try {
+      listen_read_buffer = mibToBytes(buffersDraft.read, "Receive buffer");
+      listen_write_buffer = mibToBytes(buffersDraft.write, "Send buffer");
+    } catch (e) {
+      setBuffersError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    setBuffersSaving(true);
+    try {
+      const updated = await updateNetwork(Number(networkId), { listen_read_buffer, listen_write_buffer });
+      setNetwork((n) =>
+        n ? { ...n, listen_read_buffer: updated.listen_read_buffer, listen_write_buffer: updated.listen_write_buffer } : n
+      );
+      setBuffersDraft(null);
+    } catch (e) {
+      setBuffersError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBuffersSaving(false);
     }
   };
 
@@ -278,6 +327,68 @@ export const NetworkDetail: React.FC = () => {
                   {network.tun_dev === "nebula1" && " Once moved to an nc- name, the network can't go back to nebula1."}
                 </p>
                 {tunDevError && <p className="text-sm text-red-600 dark:text-red-400">{tunDevError}</p>}
+              </div>
+            )}
+            {network && buffersDraft === null && (
+              <p className="mt-1 flex items-center gap-2 text-gray-600 dark:text-gray-400">
+                UDP socket buffers: <strong>{formatListenBuffer(network.listen_read_buffer)}</strong> receive,{' '}
+                <strong>{formatListenBuffer(network.listen_write_buffer)}</strong> send
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mib = (b: number) => String(b / (1024 * 1024));
+                    setBuffersDraft({ read: mib(network.listen_read_buffer), write: mib(network.listen_write_buffer) });
+                    setBuffersError(null);
+                  }}
+                  className="text-purple-600 hover:underline dark:text-purple-400"
+                  aria-label="Edit socket buffers"
+                >
+                  <HiPencil className="h-4 w-4" />
+                </button>
+              </p>
+            )}
+            {network && buffersDraft !== null && (
+              <div className="mt-2 max-w-md space-y-2">
+                <div className="flex gap-2">
+                  <div className="flex-1">
+                    <Label htmlFor="listen_read_buffer" value="Receive buffer" />
+                    <TextInput
+                      id="listen_read_buffer"
+                      type="number"
+                      min={0}
+                      step="any"
+                      addon="MiB"
+                      value={buffersDraft.read}
+                      onChange={(e) => setBuffersDraft((d) => (d ? { ...d, read: e.target.value } : d))}
+                    />
+                  </div>
+                  <div className="flex-1">
+                    <Label htmlFor="listen_write_buffer" value="Send buffer" />
+                    <TextInput
+                      id="listen_write_buffer"
+                      type="number"
+                      min={0}
+                      step="any"
+                      addon="MiB"
+                      value={buffersDraft.write}
+                      onChange={(e) => setBuffersDraft((d) => (d ? { ...d, write: e.target.value } : d))}
+                    />
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" color="purple" onClick={saveBuffers} disabled={buffersSaving}>
+                    Save
+                  </Button>
+                  <Button size="sm" color="gray" onClick={() => setBuffersDraft(null)} disabled={buffersSaving}>
+                    Cancel
+                  </Button>
+                </div>
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  Nebula's listen.read_buffer and listen.write_buffer. The kernel's default buffer drops packets
+                  during short bursts on fast links, which slows TCP through the tunnel. 0 keeps the system default.
+                  Only Linux nodes use these values. Every node in this network restarts Nebula after a change.
+                </p>
+                {buffersError && <p className="text-sm text-red-600 dark:text-red-400">{buffersError}</p>}
               </div>
             )}
           </div>

@@ -138,6 +138,9 @@ def _run_sqlite_migrations() -> None:
             # DEFAULT 'nebula1' backfills existing networks to the device every node already
             # uses, so the upgrade renames nothing; new networks get a generated name instead.
             ("tun_dev", "ALTER TABLE networks ADD COLUMN tun_dev VARCHAR(15) DEFAULT 'nebula1'"),
+            # NULL = DEFAULT_LISTEN_BUFFER, so existing networks get the larger buffers too.
+            ("listen_read_buffer", "ALTER TABLE networks ADD COLUMN listen_read_buffer INTEGER"),
+            ("listen_write_buffer", "ALTER TABLE networks ADD COLUMN listen_write_buffer INTEGER"),
         ]:
             if col not in network_columns:
                 cur.execute(sql)

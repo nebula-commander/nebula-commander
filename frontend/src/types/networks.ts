@@ -16,6 +16,9 @@ export interface Network {
   /** Nebula tun.dev on every node in this network. "nebula1" for networks created before
    * names were per-network. */
   tun_dev: string;
+  /** Nebula listen.read_buffer / listen.write_buffer (bytes) on every node; 0 = kernel default. */
+  listen_read_buffer: number;
+  listen_write_buffer: number;
   created_at: string;
   role?: string;
   can_manage_nodes?: boolean;
@@ -46,6 +49,19 @@ export interface NetworkUpdateData {
   // No network-level firewall; use Groups page for per-group inbound rules.
   name?: string;
   tun_dev?: string;
+  listen_read_buffer?: number;
+  listen_write_buffer?: number;
+}
+
+/** Bounds the backend accepts for a socket buffer, besides 0 (kernel default). */
+export const LISTEN_BUFFER_MIN = 64 * 1024;
+export const LISTEN_BUFFER_MAX = 256 * 1024 * 1024;
+
+/** Socket buffer size for display: "10 MiB", or "system default" for 0. */
+export function formatListenBuffer(bytes: number): string {
+  if (bytes === 0) return "system default";
+  const mib = bytes / (1024 * 1024);
+  return `${Number.isInteger(mib) ? mib : mib.toFixed(2)} MiB`;
 }
 
 export interface GroupFirewallConfig {
