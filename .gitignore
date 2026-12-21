@@ -117,6 +117,14 @@ certs/
 *.sqlite
 *.sqlite3
 *.db
+# SQLite WAL-mode side files (e.g. db.sqlite-wal, db.sqlite-shm)
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+*-journal
 
 # =============================================================================
 # Local Configuration
