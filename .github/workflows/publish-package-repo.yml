@@ -15,6 +15,13 @@ name: Publish Package Repository
 # Needs repository secrets PACKAGE_SIGNING_KEY (armored private key) and
 # PACKAGE_SIGNING_KEY_PASSPHRASE.
 #
+# Also builds the OPNsense package repository (opnsense/${ABI}/, the os-nebula-commander
+# plugin) from the newest published releases of nebula-commander-opnsense, signed in a
+# FreeBSD VM with the OPNSENSE_PKG_SIGNING_KEY secret (RSA, PEM; its public half is
+# packaging/opnsense/nebulacommander-opnsense.pub). Without either, the site is published
+# without it. A plugin release triggers this workflow with a repository_dispatch
+# (opnsense-release).
+#
 # Also publishes the signed client auto-update manifest (updates/latest.json +
 # .sig, see client/updates.py) for the newest stable release, signed with the
 # UPDATE_SIGNING_KEY secret (Ed25519, see docs/update-signing.md).
@@ -24,6 +31,8 @@ on:
     workflows: ["Build ncclient Binaries"]
     types: [completed]
   workflow_dispatch:
+  repository_dispatch:
+    types: [opnsense-release]
 
 permissions:
   contents: read
@@ -37,6 +46,11 @@ env:
   KEEP_RELEASES: 5
   REGISTRY: ghcr.io
   PKGS_IMAGE_NAME: nebula-commander/pkgs
+  OPNSENSE_REPO: nebula-commander/nebula-commander-opnsense
+  # How many plugin releases the OPNsense repository keeps (pkg installs the newest).
+  OPNSENSE_KEEP_RELEASES: 3
+  # The pkg ABI OPNsense 26.x reports (FreeBSD 15, amd64): the repository's directory.
+  OPNSENSE_ABI: 'FreeBSD:15:amd64'
 
 jobs:
   gate:
@@ -53,7 +67,7 @@ jobs:
       - name: Only publish after a successful stable release build
         id: gate
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "repository_dispatch" ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -69,9 +83,93 @@ jobs:
             *)    echo "Not a release tag build, skipping"; echo "publish=false" >> "$GITHUB_OUTPUT" ;;
           esac
 
+  opnsense:
+    name: Build signed OPNsense repository
+    needs: gate
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.done.outputs.built }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download the newest plugin releases
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p opnsense-in
+          kept=0
+          if ! gh repo view "$OPNSENSE_REPO" >/dev/null 2>&1; then
+            echo "::warning::$OPNSENSE_REPO not found: publishing without the OPNsense repository"
+            echo "count=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for tag in $(gh release list -R "$OPNSENSE_REPO" --exclude-pre-releases --exclude-drafts --limit 20 --json tagName --jq '.[].tagName'); do
+            mkdir -p "dl/$tag"
+            gh release download "$tag" -R "$OPNSENSE_REPO" -D "dl/$tag" -p 'os-nebula-commander-*.pkg' -p SHA256SUMS.txt
+            (cd "dl/$tag" && sha256sum -c SHA256SUMS.txt)
+            cp dl/"$tag"/os-nebula-commander-*.pkg opnsense-in/
+            echo "$tag: $(ls "dl/$tag" | tr '\n' ' ')"
+            kept=$((kept + 1))
+            [ "$kept" -ge "$OPNSENSE_KEEP_RELEASES" ] && break
+          done
+          echo "count=$kept" >> "$GITHUB_OUTPUT"
+
+      - name: Stage the signing key
+        id: key
+        if: steps.download.outputs.count != '0'
+        env:
+          OPNSENSE_PKG_SIGNING_KEY: ${{ secrets.OPNSENSE_PKG_SIGNING_KEY }}
+        run: |
+          if [ -z "$OPNSENSE_PKG_SIGNING_KEY" ] || [ ! -f packaging/opnsense/nebulacommander-opnsense.pub ]; then
+            echo "::warning::OPNSENSE_PKG_SIGNING_KEY or packaging/opnsense/nebulacommander-opnsense.pub is missing: publishing without the OPNsense repository"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -m 700 .opnsense-key
+          ( umask 077; printf '%s\n' "$OPNSENSE_PKG_SIGNING_KEY" > .opnsense-key/key.pem )
+          # A key that doesn't match the published public half would lock every firewall out.
+          openssl rsa -in .opnsense-key/key.pem -pubout 2>/dev/null | cmp -s - packaging/opnsense/nebulacommander-opnsense.pub || {
+            echo "::error::OPNSENSE_PKG_SIGNING_KEY does not match packaging/opnsense/nebulacommander-opnsense.pub"
+            rm -rf .opnsense-key
+            exit 1
+          }
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build and verify the repository in FreeBSD
+        if: steps.key.outputs.ready == 'true'
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: '15.1'
+          usesh: true
+          run: |
+            set -e
+            sh packaging/opnsense/build_opnsense_repo.sh opnsense-in opnsense-repo \
+              .opnsense-key/key.pem packaging/opnsense/nebulacommander-opnsense.pub
+            rm -rf .opnsense-key
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -rf .opnsense-key
+
+      - name: Upload the repository
+        if: steps.key.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: opnsense-repo
+          path: opnsense-repo
+          if-no-files-found: error
+
+      - name: Result
+        id: done
+        run: |
+          if [ "${{ steps.key.outputs.ready }}" = true ]; then echo "built=true" >> "$GITHUB_OUTPUT"; else echo "built=false" >> "$GITHUB_OUTPUT"; fi
+
   build:
     name: Build signed repository
-    needs: gate
+    needs: [gate, opnsense]
     if: needs.gate.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -126,6 +224,22 @@ jobs:
           PACKAGE_SIGNING_KEY_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_KEY_PASSPHRASE }}
         run: python3 packaging/repo/build_repo.py --input in --output site --key-id "$KEY_ID"
 
+      - name: Download the OPNsense repository
+        if: needs.opnsense.outputs.built == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: opnsense-repo
+          path: opnsense-repo
+
+      - name: Add the OPNsense repository
+        if: needs.opnsense.outputs.built == 'true'
+        run: |
+          # Artifacts can't hold ':' in names, so the ABI directory is created here.
+          mkdir -p "site/opnsense/$OPNSENSE_ABI"
+          cp -R opnsense-repo/. "site/opnsense/$OPNSENSE_ABI/"
+          cp packaging/opnsense/NebulaCommander.conf packaging/opnsense/nebulacommander-opnsense.pub site/opnsense/
+          ls -R site/opnsense
+
       - name: Verify signatures
         run: |
           gpg --verify site/deb/dists/stable/InRelease
@@ -165,6 +279,11 @@ jobs:
           for path in / /gpg.key /deb/dists/stable/InRelease /rpm/repodata/repomd.xml.asc; do
             curl -fsS -o /dev/null "http://127.0.0.1:8080$path" || { echo "::error::$path not served"; docker logs pkgs-test; exit 1; }
           done
+          if [ -d image/site/opnsense ]; then
+            for path in /opnsense/NebulaCommander.conf /opnsense/nebulacommander-opnsense.pub "/opnsense/$OPNSENSE_ABI/meta.conf" "/opnsense/$OPNSENSE_ABI/data.pkg"; do
+              curl -fsS -o /dev/null "http://127.0.0.1:8080$path" || { echo "::error::$path not served"; docker logs pkgs-test; exit 1; }
+            done
+          fi
           if [ -f image/site/updates/latest.json ]; then
             curl -fsS http://127.0.0.1:8080/updates/latest.json
           fi
