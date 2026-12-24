@@ -1,216 +1,90 @@
 name: Build ncclient Binaries
 
+# The release pipeline for the server repo's vX.Y.Z tags. Since the repo split, the client
+# (ncclient binaries, the Windows service, the client and service deb/rpm packages) is built
+# and released by nebula-commander-service, and this workflow takes those assets from the
+# service release with the same tag. It still builds the Windows app, the desktop packages,
+# the Flatpak and the MSI here, and publishes everything as this repo's release, because
+# deployed 0.9.x clients only trust update assets from this repo's releases (the "bridge",
+# lessons/09). Tag the service first and wait for its release, then tag this repo.
+#
+# A manual run is a dry run: it takes the assets from a service workflow run instead (the
+# run id of a manual "Build ncclient Binaries" run there), builds everything, uploads
+# nothing.
+
 on:
   push:
     tags:
       - 'v*'  # Trigger on version tags (e.g., v0.1.5)
-  pull_request:
-    paths:
-      - 'client/binaries/**'
-      - 'client/windows/**'
-      - 'client/windows-app/**'
-      - 'client/ncclient.py'
-      - 'installer/windows/**'
-      - '.github/workflows/build-ncclient-binaries.yml'
-  workflow_dispatch:  # Allow manual trigger from Actions tab
+  workflow_dispatch:
+    inputs:
+      service_run_id:
+        description: 'Dry run: the nebula-commander-service "Build ncclient Binaries" run to take the client assets from'
+        required: true
 
 # Required for creating releases and uploading release assets
 permissions:
   contents: write
 
+env:
+  SERVICE_REPO: nebula-commander/nebula-commander-service
+
 jobs:
   build:
-    name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false  # Continue building other platforms if one fails
-      matrix:
-        include:
-          # Linux builds (ubuntu-22.04 for GLIBC 2.35 compatibility with Ubuntu 22.04 LTS)
-          - os: ubuntu-22.04
-            artifact_name: ncclient
-            asset_name: ncclient-linux-amd64
-            platform: Linux (x86_64)
-            arch: x64
-          - os: ubuntu-22.04
-            artifact_name: ncclient
-            asset_name: ncclient-linux-arm64
-            platform: Linux (ARM64)
-            arch: arm64
-          
-          # Windows builds (GitHub has no Windows ARM64 runners; omit windows-arm64)
-          - os: windows-latest
-            artifact_name: ncclient.exe
-            asset_name: ncclient-windows-amd64.exe
-            platform: Windows (x86_64)
-            arch: x64
-          
-          # macOS builds
-          - os: macos-15-intel  # Intel Mac (macos-13 retired)
-            artifact_name: ncclient
-            asset_name: ncclient-macos-amd64
-            platform: macOS (Intel)
-            arch: x64
-          - os: macos-latest  # Apple Silicon (macos-15 arm64)
-            artifact_name: ncclient
-            asset_name: ncclient-macos-arm64
-            platform: macOS (ARM64)
-            arch: arm64
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      # Linux ARM64 builds in Docker (no host Python); other jobs need Python on the host
-      - name: Set up Python
-        if: runner.os != 'Linux' || matrix.arch != 'arm64'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          architecture: ${{ matrix.arch }}
-          cache: 'pip'
-
-      # client/version.py: release builds know their own version (dev builds don't
-      # auto-update). Uses the tag on tag pushes; anything else stays a dev build.
-      - name: Stamp client version
-        run: python3 client/stamp_version.py || python client/stamp_version.py
-        shell: bash
-
-      - name: Set up QEMU (for Linux ARM64)
-        if: runner.os == 'Linux' && matrix.arch == 'arm64'
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
-      - name: Install dependencies
-        if: runner.os != 'Linux' || matrix.arch != 'arm64'
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r client/binaries/requirements.txt
-          pip install -r client/requirements.txt
-
-      - name: Build executable (native)
-        if: matrix.arch == 'x64' || runner.os == 'macOS'
-        working-directory: client/binaries
-        run: python build.py
-
-      - name: Build executable (Linux ARM64 via Docker)
-        if: runner.os == 'Linux' && matrix.arch == 'arm64'
-        run: |
-          docker run --rm --platform linux/arm64 \
-            -v "${{ github.workspace }}:/work" \
-            -w /work/client/binaries \
-            python:3.11-slim \
-            bash -c "
-              apt-get update && apt-get install -y binutils &&
-              pip install --upgrade pip &&
-              pip install -r requirements.txt &&
-              pip install -r ../requirements.txt &&
-              python build.py
-            "
-
-      - name: Build executable (Windows ARM64)
-        if: runner.os == 'Windows' && matrix.arch == 'arm64'
-        working-directory: client/binaries
-        run: python build.py
-        env:
-          # PyInstaller will detect ARM64 from Python architecture
-          PYINSTALLER_TARGET_ARCH: arm64
-
-      - name: Run tests (native architectures only)
-        if: matrix.arch == 'x64' || runner.os == 'macOS'
-        working-directory: client/binaries
-        run: python build.py --test
-        continue-on-error: true  # ARM64 builds may not run on x64 runners
-
-      - name: Prepare artifact
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          cp client/binaries/dist/${{ matrix.artifact_name }} artifacts/${{ matrix.asset_name }}
-          # Make executable on Unix systems
-          if [ "$RUNNER_OS" != "Windows" ]; then
-            chmod +x artifacts/${{ matrix.asset_name }}
-          fi
-
-      - name: Display file info
-        shell: bash
-        run: |
-          ls -lh artifacts/
-          file artifacts/${{ matrix.asset_name }} || true
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset_name }}
-          path: artifacts/${{ matrix.asset_name }}
-          if-no-files-found: error
-
-  # Build the Windows service exe (the NebulaCommanderService that actually
-  # runs as LocalSystem). The old Python/Tkinter system-tray GUI that used to
-  # be built here too has been removed - client/windows-app/ (WinUI 3) is the
-  # only GUI client now, built separately below in build-windows-app.
-  build-windows-service:
-    name: Build Windows Service
-    runs-on: windows-latest
-    needs: build  # Wait for CLI build to complete
+    name: Client assets from nebula-commander-service
+    runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          architecture: x64
-
-      - name: Install dependencies
+      - name: Download the service release (or, for a dry run, the service run's artifacts)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.service_run_id }}
         run: |
-          python -m pip install --upgrade pip
-          pip install -r client/requirements.txt
-          pip install -r client/windows/requirements.txt
-          pip install pyinstaller
+          mkdir -p dl service
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # The service release for the same version. Its checksums are checked below.
+            gh release download "$GITHUB_REF_NAME" -R "$SERVICE_REPO" -D service \
+              -p 'ncclient-*' -p 'nebula-commander-client*' -p 'nebula-commander-service*' -p SHA256SUMS.txt
+            (cd service && sha256sum -c --ignore-missing SHA256SUMS.txt) || { echo "::error::service release checksums don't match"; exit 1; }
+            rm service/SHA256SUMS.txt
+          else
+            [ -n "$RUN_ID" ] || { echo "::error::a dry run needs service_run_id"; exit 1; }
+            gh run download "$RUN_ID" -R "$SERVICE_REPO" -D dl
+            # One directory per artifact, named like the file it holds.
+            for d in dl/*/; do
+              d=${d%/}; name=$(basename "$d")
+              case "$name" in ncclient-*|nebula-commander-client*|nebula-commander-service*) ;; *) continue ;; esac
+              f=$(find "$d" -maxdepth 1 -type f -print -quit)
+              [ -n "$f" ] && cp "$f" "service/$name"
+            done
+          fi
+          ls -l service
+          for want in ncclient-linux-amd64 ncclient-linux-arm64 ncclient-windows-amd64.exe ncclient-macos-amd64 \
+              ncclient-macos-arm64 ncclient-service-windows-amd64.exe nebula-commander-client.deb \
+              nebula-commander-client-arm64.deb nebula-commander-service.deb nebula-commander-client.rpm \
+              nebula-commander-client-aarch64.rpm nebula-commander-service.rpm; do
+            [ -f "service/$want" ] || { echo "::error::missing from the service assets: $want"; exit 1; }
+          done
 
-      # client/version.py: release builds know their own version (dev builds don't
-      # auto-update). Uses the tag on tag pushes; anything else stays a dev build.
-      - name: Stamp client version
-        run: python3 client/stamp_version.py || python client/stamp_version.py
-        shell: bash
+      # The same artifact names the jobs below (and the release step) have always used.
+      - { name: Upload ncclient-linux-amd64, uses: actions/upload-artifact@v4, with: { name: ncclient-linux-amd64, path: service/ncclient-linux-amd64, if-no-files-found: error } }
+      - { name: Upload ncclient-linux-arm64, uses: actions/upload-artifact@v4, with: { name: ncclient-linux-arm64, path: service/ncclient-linux-arm64, if-no-files-found: error } }
+      - { name: Upload ncclient-windows-amd64.exe, uses: actions/upload-artifact@v4, with: { name: ncclient-windows-amd64.exe, path: service/ncclient-windows-amd64.exe, if-no-files-found: error } }
+      - { name: Upload ncclient-macos-amd64, uses: actions/upload-artifact@v4, with: { name: ncclient-macos-amd64, path: service/ncclient-macos-amd64, if-no-files-found: error } }
+      - { name: Upload ncclient-macos-arm64, uses: actions/upload-artifact@v4, with: { name: ncclient-macos-arm64, path: service/ncclient-macos-arm64, if-no-files-found: error } }
+      - { name: Upload ncclient-service-windows-amd64.exe, uses: actions/upload-artifact@v4, with: { name: ncclient-service-windows-amd64.exe, path: service/ncclient-service-windows-amd64.exe, if-no-files-found: error } }
+      - { name: Upload nebula-commander-client.deb, uses: actions/upload-artifact@v4, with: { name: nebula-commander-client.deb, path: service/nebula-commander-client.deb, if-no-files-found: error } }
+      - { name: Upload nebula-commander-client-arm64.deb, uses: actions/upload-artifact@v4, with: { name: nebula-commander-client-arm64.deb, path: service/nebula-commander-client-arm64.deb, if-no-files-found: error } }
+      - { name: Upload nebula-commander-service.deb, uses: actions/upload-artifact@v4, with: { name: nebula-commander-service.deb, path: service/nebula-commander-service.deb, if-no-files-found: error } }
+      - { name: Upload nebula-commander-client.rpm, uses: actions/upload-artifact@v4, with: { name: nebula-commander-client.rpm, path: service/nebula-commander-client.rpm, if-no-files-found: error } }
+      - { name: Upload nebula-commander-client-aarch64.rpm, uses: actions/upload-artifact@v4, with: { name: nebula-commander-client-aarch64.rpm, path: service/nebula-commander-client-aarch64.rpm, if-no-files-found: error } }
+      - { name: Upload nebula-commander-service.rpm, uses: actions/upload-artifact@v4, with: { name: nebula-commander-service.rpm, path: service/nebula-commander-service.rpm, if-no-files-found: error } }
 
-      - name: Build service exe
-        working-directory: client/windows
-        run: python build.py
-
-      - name: Prepare artifact
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          cp client/windows/dist/ncclient-service.exe artifacts/ncclient-service-windows-amd64.exe
-
-      - name: Display file info
-        shell: bash
-        run: |
-          ls -lh artifacts/
-          file artifacts/ncclient-service-windows-amd64.exe || true
-
-      - name: Upload service artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ncclient-service-windows-amd64.exe
-          path: artifacts/ncclient-service-windows-amd64.exe
-          if-no-files-found: error
-
-  # Build the windowed WinUI 3 app (client/windows-app/) - side-tab Status/
-  # Enrollment/Settings UI, minimizes to tray on close. Self-contained
-  # single-file publish: WindowsAppSDKSelfContained+SelfContained+
-  # PublishSingleFile are already set in the csproj, so this is a plain
-  # `dotnet publish` with no extra flags needed.
   build-windows-app:
     name: Build Windows App (WinUI 3)
     runs-on: windows-latest
-    needs: build  # Wait for CLI build to complete, same as build-windows-service
+    needs: build
     permissions:
       contents: write
     steps:
@@ -255,58 +129,21 @@ jobs:
     name: Build .deb Packages
     runs-on: ubuntu-22.04
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Download linux-amd64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: ncclient-linux-amd64
-          path: artifacts-in
-
-      - name: Download linux-arm64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: ncclient-linux-arm64
-          path: artifacts-in
-
-      - name: Build .deb packages
+      - name: Build the desktop .deb
         run: |
-          chmod +x artifacts-in/ncclient-linux-amd64 artifacts-in/ncclient-linux-arm64
-          VERSION="${GITHUB_REF_NAME#v}"
-          python3 packaging/deb/build.py --version "$VERSION" --ncclient-binary artifacts-in/ncclient-linux-amd64
-          # arm64 client package (service/desktop are architecture-independent, built once above)
-          python3 packaging/deb/build.py --version "$VERSION" --arch arm64 --only client --ncclient-binary artifacts-in/ncclient-linux-arm64
+          # The client and service packages come from the service release (job build).
+          if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="0.0.0~dev${GITHUB_RUN_NUMBER}"; fi
+          python3 packaging/deb/build.py --version "$VERSION" --only desktop
 
       - name: Display file info
         run: ls -lh packaging/deb/dist/
-
-      - name: Upload client .deb
-        uses: actions/upload-artifact@v4
-        with:
-          name: nebula-commander-client.deb
-          path: packaging/deb/dist/nebula-commander-client_*_amd64.deb
-          if-no-files-found: error
-
-      # Separate artifact/release-asset name so the amd64 names that
-      # docker/frontend/Dockerfile and the Client Download page use stay unchanged.
-      - name: Upload arm64 client .deb
-        uses: actions/upload-artifact@v4
-        with:
-          name: nebula-commander-client-arm64.deb
-          path: packaging/deb/dist/nebula-commander-client_*_arm64.deb
-          if-no-files-found: error
-
-      - name: Upload service .deb
-        uses: actions/upload-artifact@v4
-        with:
-          name: nebula-commander-service.deb
-          path: packaging/deb/dist/nebula-commander-service_*_all.deb
-          if-no-files-found: error
 
       - name: Upload desktop .deb
         uses: actions/upload-artifact@v4
@@ -326,7 +163,7 @@ jobs:
     name: Build .rpm Packages
     runs-on: ubuntu-22.04
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
     steps:
@@ -338,51 +175,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm
 
-      - name: Download linux-amd64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: ncclient-linux-amd64
-          path: artifacts-in
-
-      - name: Download linux-arm64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: ncclient-linux-arm64
-          path: artifacts-in
-
-      - name: Build .rpm packages
+      - name: Build the desktop .rpm
         run: |
-          chmod +x artifacts-in/ncclient-linux-amd64 artifacts-in/ncclient-linux-arm64
-          VERSION="${GITHUB_REF_NAME#v}"
-          python3 packaging/rpm/build.py --version "$VERSION" --ncclient-binary artifacts-in/ncclient-linux-amd64
-          # arm64 client package (service/desktop are architecture-independent, built once above)
-          python3 packaging/rpm/build.py --version "$VERSION" --arch arm64 --only client --ncclient-binary artifacts-in/ncclient-linux-arm64
+          # The client and service packages come from the service release (job build).
+          if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="0.0.0~dev${GITHUB_RUN_NUMBER}"; fi
+          python3 packaging/rpm/build.py --version "$VERSION" --only desktop
 
       - name: Display file info
         run: ls -lh packaging/rpm/dist/
-
-      - name: Upload client .rpm
-        uses: actions/upload-artifact@v4
-        with:
-          name: nebula-commander-client.rpm
-          path: packaging/rpm/dist/nebula-commander-client-*.x86_64.rpm
-          if-no-files-found: error
-
-      # Separate artifact/release-asset name so the amd64 names that
-      # docker/frontend/Dockerfile and the Client Download page use stay unchanged.
-      - name: Upload arm64 client .rpm
-        uses: actions/upload-artifact@v4
-        with:
-          name: nebula-commander-client-aarch64.rpm
-          path: packaging/rpm/dist/nebula-commander-client-*.aarch64.rpm
-          if-no-files-found: error
-
-      - name: Upload service .rpm
-        uses: actions/upload-artifact@v4
-        with:
-          name: nebula-commander-service.rpm
-          path: packaging/rpm/dist/nebula-commander-service-*.noarch.rpm
-          if-no-files-found: error
 
       - name: Upload desktop .rpm
         uses: actions/upload-artifact@v4
@@ -400,7 +200,7 @@ jobs:
   build-flatpak:
     name: Build Flatpak Bundle
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
     steps:
@@ -446,8 +246,8 @@ jobs:
   build-msi:
     name: Build Windows MSI
     runs-on: windows-latest
-    needs: [build, build-windows-service, build-windows-app]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, build-windows-app]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -477,7 +277,7 @@ jobs:
         id: build-msi
         working-directory: installer/windows
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart('v') } else { "0.0.${{ github.run_number }}" }
           # MSI ProductVersion must be purely numeric dotted (major.minor.build); a semver
           # pre-release suffix like "-rc1" is invalid there and produces an out-of-spec MSI
           # (WiX only warns, never errors, so this must be stripped explicitly).
@@ -495,7 +295,7 @@ jobs:
   # Upload all binaries and checksums to GitHub Release (single job to avoid concurrent finalization)
   upload-release:
     name: Upload to Release
-    needs: [build, build-windows-service, build-msi, build-deb, build-rpm, build-flatpak]
+    needs: [build, build-msi, build-deb, build-rpm, build-flatpak]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -540,7 +340,7 @@ jobs:
   # Generate checksums artifact (for Actions UI; release gets checksums from upload-release job)
   checksums:
     name: Generate Checksums
-    needs: [build, build-windows-service, build-windows-app, build-deb, build-rpm, build-flatpak]
+    needs: [build, build-windows-app, build-deb, build-rpm, build-flatpak]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
@@ -575,7 +375,7 @@ jobs:
   # Summary job to report build status
   summary:
     name: Build Summary
-    needs: [build, build-windows-service, build-windows-app, build-deb, build-rpm, build-flatpak]
+    needs: [build, build-windows-app, build-deb, build-rpm, build-flatpak]
     runs-on: ubuntu-latest
     if: always()
     steps:

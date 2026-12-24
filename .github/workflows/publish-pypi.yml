@@ -1,10 +1,10 @@
 name: Publish to PyPI
 
+# Since the repo split the PyPI package (nebula-commander, the ncclient client) is built and
+# published by nebula-commander-service. This repo's client/ copy is stale, so tags here no
+# longer publish it; the manual trigger stays only for re-publishing an old version.
 on:
-  push:
-    tags:
-      - 'v*'   # Trigger on version tags (e.g. v0.1.8)
-  workflow_dispatch:   # Allow manual trigger from Actions tab
+  workflow_dispatch:
 
 permissions:
   contents: read
