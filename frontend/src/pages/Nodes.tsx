@@ -1555,6 +1555,16 @@ export function Nodes() {
                           macOS
                         </Badge>
                       )}
+                      {n.platform === "desktop" && n.os_platform === "opnsense" && (
+                        <Badge size="sm" style={badgeStyle(resolve("badge.bsd"))}>
+                          OPNsense
+                        </Badge>
+                      )}
+                      {n.platform === "desktop" && n.os_platform === "freebsd" && (
+                        <Badge size="sm" style={badgeStyle(resolve("badge.bsd"))}>
+                          FreeBSD
+                        </Badge>
+                      )}
                       {!n.is_lighthouse && !n.is_relay && n.platform === "desktop" && !n.os_platform && (
                         <Badge size="sm" style={badgeStyle(resolve("badge.node"))}>
                           Node
@@ -2195,11 +2205,13 @@ export function Nodes() {
                                           </a>{" "}
                                           for how this works, including hosts that don't run ncclient.
                                         </p>
-                                        {deviceDetailsModal.node?.os_platform !== "linux" && (
+                                        {/* ncclient applies forwarding/NAT itself on Linux, and through the OPNsense plugin on OPNsense */}
+                                        {deviceDetailsModal.node?.os_platform !== "linux" &&
+                                          deviceDetailsModal.node?.os_platform !== "opnsense" && (
                                           <p className="text-sm text-amber-600 dark:text-amber-400">
                                             {deviceDetailsModal.node?.os_platform
-                                              ? "This node isn't running ncclient on Linux, so this isn't applied automatically. IP forwarding and NAT must be configured manually on the node for it to take effect."
-                                              : "This node hasn't checked in yet, so we don't know its OS. Unless it's Linux running ncclient, IP forwarding and NAT must be configured manually for this to take effect."}
+                                              ? "This node isn't running ncclient on Linux or the OPNsense plugin, so this isn't applied automatically. IP forwarding and NAT must be configured manually on the node for it to take effect."
+                                              : "This node hasn't checked in yet, so we don't know its OS. Unless it's Linux running ncclient or the OPNsense plugin, IP forwarding and NAT must be configured manually for this to take effect."}
                                           </p>
                                         )}
 

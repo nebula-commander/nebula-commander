@@ -111,7 +111,7 @@ class Node(Base):
     lighthouse_reachable: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)  # last ping result reported by a lighthouse on this network
     lighthouse_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)  # when a lighthouse last reported on this node
     unsafe_routes: Mapped[Optional[list]] = mapped_column(JSON, default=list)  # [{route, source, interface}] - subnet-router/exit-node CIDRs; only "route" is sent to Nebula
-    available_subnets: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)  # [{interface, cidr, kind}] reported by ncclient each heartbeat (Linux only)
+    available_subnets: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)  # [{interface, cidr, kind}] reported by ncclient each heartbeat (Linux, FreeBSD, OPNsense)
     os_platform: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)  # "linux"/"windows"/etc, self-reported on heartbeat - Node.platform only covers desktop/ios/android
     # Self-reported on heartbeat, shown read-only: auto-update is only ever set on the device.
     client_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)

@@ -60,10 +60,10 @@ async def node_heartbeat(
     nodes on the same network, so a lighthouse can't report on - or spoof - nodes it
     has no relationship to.
 
-    available_subnets and os_platform are self-reported by ncclient (Linux only) so the
-    UI can offer subnet-router/exit-node routes to advertise and gate that feature to
-    confirmed-Linux nodes (Node.platform alone can't distinguish a Linux desktop from a
-    Windows one). Always overwritten wholesale, not merged - a stale interface should
+    available_subnets and os_platform are self-reported by ncclient (available_subnets on
+    Linux, FreeBSD and OPNsense) so the UI can offer subnet-router/exit-node routes to
+    advertise and tell nodes that apply forwarding themselves (Linux, OPNsense) from the
+    rest (Node.platform alone can't distinguish a Linux desktop from a Windows one). Always overwritten wholesale, not merged - a stale interface should
     disappear from what's offered, not linger.
     """
     if token_node_id != node_id:

@@ -42,6 +42,7 @@ DEFAULT_THEME: dict[str, ThemeTokenValue] = {
     "badge.windows": {"light": "#dbeafe", "dark": "#bfdbfe"},  # blue-100 / blue-200
     "badge.linux": {"light": "#fef9c3", "dark": "#fef08a"},  # yellow-100 / yellow-200
     "badge.macos": {"light": "#4b5563", "dark": "#111827"},  # gray-600 / gray-900 (Flowbite "dark" variant)
+    "badge.bsd": {"light": "#ffedd5", "dark": "#fed7aa"},  # orange-100 / orange-200 (OPNsense, FreeBSD)
     "badge.node": {"light": "#f3f4f6", "dark": "#374151"},  # gray-100 / gray-700
     # Groups page dot + GroupAccessDiagram fill/stroke (mode-invariant today).
     "group.restricted": {"light": "#a855f7", "dark": "#a855f7"},  # purple-500

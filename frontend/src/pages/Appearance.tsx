@@ -43,6 +43,7 @@ const GROUPS: TokenGroup[] = [
       { key: "badge.windows", label: "Windows" },
       { key: "badge.linux", label: "Linux" },
       { key: "badge.macos", label: "macOS" },
+      { key: "badge.bsd", label: "OPNsense / FreeBSD" },
       { key: "badge.node", label: "Node (default)" },
     ],
   },
