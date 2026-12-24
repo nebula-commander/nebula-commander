@@ -548,6 +548,49 @@ def _outbound_local_cidr_rules_for_consumers(node: Node, peer_nodes: list[Node])
     ]
 
 
+def route_sources(node: Node, peer_nodes: list[Node]) -> dict[str, list[str]]:
+    """
+    For each route `node` advertises, the source CIDRs its "Used by" consumers send from:
+    each consumer's overlay IP (/32 or /128), plus the subnets that consumer itself routes,
+    so a site-to-site peer's LAN hosts keep working. Exit routes a consumer advertises are
+    left out, since 0.0.0.0/0 as a source would admit everything.
+
+    The gateway's own firewall (ncclient's nftables table, the OPNsense plugin's pf tables)
+    uses this to scope each route to its consumers. Nebula's own firewall can't: it admits a
+    route's or an exit node's consumers by `local_cidr`, and an exit consumer's 0.0.0.0/0
+    also covers every subnet the gateway routes. A route with no consumers maps to [] (no
+    one), not to a missing key.
+    """
+    entries: dict[str, list[str]] = {}
+    for r in node.unsafe_routes or []:
+        route = str(r.get("route") or "").strip()
+        if not route:
+            continue
+        ids = set(r.get("consumers") or [])
+        groups = set(r.get("consumer_groups") or [])
+        cidrs = set(entries.get(route, []))
+        for peer in peer_nodes:
+            if peer.id == node.id or not peer.ip_address:
+                continue
+            if peer.id not in ids and not groups & set(peer.groups or []):
+                continue
+            try:
+                ip = ipaddress.ip_address(peer.ip_address)
+            except ValueError:
+                continue
+            cidrs.add(f"{ip}/{ip.max_prefixlen}")
+            for own in peer.unsafe_routes or []:
+                own_route = str(own.get("route") or "").strip()
+                if not own_route or own_route in _EXIT_ROUTES:
+                    continue
+                try:
+                    cidrs.add(str(ipaddress.ip_network(own_route, strict=False)))
+                except ValueError:
+                    continue
+        entries[route] = sorted(cidrs)
+    return entries
+
+
 def _firewall_section(
     network: Network,
     node: Node,

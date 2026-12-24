@@ -26,7 +26,7 @@ from ..services.audit import get_client_ip, log_audit
 from ..services.config_generator import get_dns_client_config
 from ..api.dns import get_corefile_for_node, get_dnsmasq_config_for_node
 from ..services.cert_store import host_cert_path, host_key_path, read_cert_store_file
-from ..services.config_generator import client_supports_tun_dev, generate_config_for_node
+from ..services.config_generator import client_supports_tun_dev, generate_config_for_node, route_sources
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +276,10 @@ async def device_lighthouse_peers(
 
 class AdvertisedRoutesResponse(BaseModel):
     routes: list[str]
+    # Per route, the source CIDRs of its "Used by" consumers (config_generator.route_sources).
+    # Added after 0.9.2; older clients ignore it, and clients treat a missing field as
+    # "unknown" (no source scoping), not as "no one".
+    sources: dict[str, list[str]] = {}
 
 
 @router.get("/advertised-routes", response_model=AdvertisedRoutesResponse)
@@ -301,7 +305,13 @@ async def device_advertised_routes(
         for r in (node.unsafe_routes or [])
         if r.get("route")
     ]
-    return AdvertisedRoutesResponse(routes=[r for r in routes if r])
+    sources: dict[str, list[str]] = {}
+    if any(routes):
+        peers_result = await session.execute(
+            select(Node).where(Node.network_id == node.network_id, Node.id != node.id)
+        )
+        sources = route_sources(node, list(peers_result.scalars().all()))
+    return AdvertisedRoutesResponse(routes=[r for r in routes if r], sources=sources)
 
 
 class DeviceInfoResponse(BaseModel):
