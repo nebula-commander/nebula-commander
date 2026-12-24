@@ -159,3 +159,48 @@ def test_route_saved_before_consumer_groups_existed_still_works():
     assert _local_cidr_rules(gateway_cfg) == [
         {"port": "any", "proto": "any", "cidr": "10.100.0.2/32", "local_cidr": "192.168.1.0/24"}
     ]
+
+
+def test_lan_initiated_traffic_to_consumers_gets_outbound_rules_but_exit_routes_do_not():
+    """Nebula 1.10+: a gateway's outbound `any` rule does not cover packets sourced from its
+    advertised subnet, so a LAN host could never open a connection to a consumer. The
+    outbound rules mirror the inbound consumer rules, for subnet routes only."""
+    network = Network(id=1, name="test-net")
+    gateway = Node(
+        id=1,
+        network_id=1,
+        hostname="gateway",
+        ip_address="10.100.0.1",
+        groups=[],
+        unsafe_routes=[
+            {"route": "192.168.1.0/24", "source": "interface", "consumers": [2], "consumer_groups": ["laptops"]},
+            {"route": "0.0.0.0/0", "source": "exit_v4", "consumers": [2]},
+        ],
+    )
+    consumer = Node(id=2, network_id=1, hostname="consumer", ip_address="10.100.0.2", groups=[], unsafe_routes=[])
+    bystander = Node(id=3, network_id=1, hostname="bystander", ip_address="10.100.0.3", groups=[], unsafe_routes=[])
+
+    config = yaml.safe_load(build_config(gateway, network, [consumer, bystander], group_firewalls=[]))
+
+    outbound = config["firewall"]["outbound"]
+    assert outbound[0] == {"port": "any", "proto": "any", "host": "any"}
+    assert outbound[1:] == [
+        {"port": "any", "proto": "any", "cidr": "10.100.0.2/32", "local_cidr": "192.168.1.0/24"},
+        {"port": "any", "proto": "any", "group": "laptops", "local_cidr": "192.168.1.0/24"},
+    ]
+    # The exit route still gets its inbound (forwarding) rule.
+    assert {"port": "any", "proto": "any", "cidr": "10.100.0.2/32", "local_cidr": "0.0.0.0/0"} in config["firewall"]["inbound"]
+
+
+def test_route_with_no_consumers_gets_no_outbound_rule():
+    network = Network(id=1, name="test-net")
+    gateway = Node(
+        id=1,
+        network_id=1,
+        hostname="gateway",
+        ip_address="10.100.0.1",
+        groups=[],
+        unsafe_routes=[{"route": "192.168.1.0/24", "source": "manual", "consumers": []}],
+    )
+    config = yaml.safe_load(build_config(gateway, network, [], group_firewalls=[]))
+    assert config["firewall"]["outbound"] == [{"port": "any", "proto": "any", "host": "any"}]

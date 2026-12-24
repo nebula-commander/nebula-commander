@@ -524,6 +524,30 @@ def _local_cidr_rules_for_consumers(node: Node, peer_nodes: list[Node]) -> list[
     return rules
 
 
+_EXIT_ROUTES = ("0.0.0.0/0", "::/0")
+
+
+def _outbound_local_cidr_rules_for_consumers(node: Node, peer_nodes: list[Node]) -> list[dict[str, Any]]:
+    """
+    The other direction of _local_cidr_rules_for_consumers: a host on an advertised subnet
+    opening a connection to a consumer (site-to-site, or a LAN service calling a laptop).
+    Nebula 1.10+ outbound rules, like inbound ones, only match packets whose source is this
+    node's own overlay IP unless they set `local_cidr`, so without these the gateway drops
+    every LAN-initiated packet ("dropping outbound packet ... no matching rule") while
+    replies to consumer-initiated traffic still pass on conntrack.
+
+    Scoped the same way as the inbound rules (only the route's consumers, by cert IP or
+    group; none for a route with no consumers), and only for subnet routes: an exit node's
+    0.0.0.0/0 is for consumers going out, never for the internet coming in. The consumer's
+    own inbound firewall still decides whether it accepts the connection.
+    """
+    return [
+        r
+        for r in _local_cidr_rules_for_consumers(node, peer_nodes)
+        if r.get("local_cidr") not in _EXIT_ROUTES
+    ]
+
+
 def _firewall_section(
     network: Network,
     node: Node,
@@ -558,6 +582,7 @@ def _firewall_section(
             section["inbound"] = [{"port": "any", "proto": "any", "host": "any"}]
 
     section["inbound"] = section["inbound"] + _local_cidr_rules_for_consumers(node, peer_nodes)
+    section["outbound"] = section["outbound"] + _outbound_local_cidr_rules_for_consumers(node, peer_nodes)
     return section
 
 
